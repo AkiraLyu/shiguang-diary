@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f8f7fb" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: diary-image:; connect-src 'self'; font-src 'self';" />
+    <title>拾光日记</title>
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell navigator-hidden">
+      <aside class="sidebar" id="sidebar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M6 3.5h9.5A2.5 2.5 0 0 1 18 6v14H7.5A3.5 3.5 0 0 1 4 16.5v-11a2 2 0 0 1 2-2Z"/><path d="M7.5 20A2.5 2.5 0 0 1 5 17.5 2.5 2.5 0 0 1 7.5 15H18"/></svg>
+          </span>
+          <span><strong>拾光日记</strong></span>
+          <button class="icon-button mobile-close" id="closeSidebarButton" type="button" aria-label="关闭侧栏">
+            <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+
+        <button class="new-button" id="newButton" type="button" disabled>
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          新建日记
+        </button>
+
+        <label class="search-box">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+          <input id="searchInput" type="search" placeholder="搜索日记" disabled />
+          <kbd>⌘K</kbd>
+        </label>
+
+        <button class="year-jump-button" id="yearJumpButton" type="button" disabled>
+          <span class="year-jump-icon"><svg viewBox="0 0 24 24"><path d="M7 3v3M17 3v3M4 9h16M6 5h12a2 2 0 0 1 2 2v12H4V7a2 2 0 0 1 2-2Z"/></svg></span>
+          <span><strong>选择年份</strong></span>
+          <svg class="year-jump-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+        <div class="sidebar-spacer"></div>
+        <button class="settings-row" id="sidebarSettingsButton" type="button">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6 1.7 1.7 0 0 0 10 3v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg>
+          设置
+        </button>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div class="topbar-title">
+            <button class="icon-button menu-button" id="menuButton" type="button" aria-label="打开侧栏">
+              <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+            </button>
+            <div><h1>时光轴 <span id="entryCount">0 篇</span></h1></div>
+          </div>
+          <div class="topbar-actions">
+            <span class="save-status" id="saveStatus"><span></span><b>就绪</b></span>
+            <button class="icon-button" id="navigatorButton" type="button" aria-label="切换年月导航" title="年月导航">
+              <svg viewBox="0 0 24 24"><path d="M4 5h6M4 12h6M4 19h6M14 5h6M14 12h6M14 19h6"/></svg>
+            </button>
+            <button class="icon-button" id="settingsButton" type="button" aria-label="打开设置" title="设置">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6 1.7 1.7 0 0 0 10 3v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <section class="welcome" id="welcomeView">
+          <div class="welcome-icon"><svg viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h8v9.5a2.5 2.5 0 0 1-2.5 2.5h-12A2.5 2.5 0 0 1 3 16.5v-9Z"/><path d="M8 12h8M12 9v6"/></svg></div>
+          <small>开始使用</small>
+          <h2>选择你的 Diary 目录</h2>
+          <p>应用仅会读取和编辑你明确选择的目录。目录内应按年份保存 Markdown 日记。</p>
+          <button class="primary-button" id="welcomeChooseButton" type="button">选择日记目录</button>
+          <code>Diary / yyyy / yyyy-mm-dd.md</code>
+        </section>
+
+        <section class="timeline hidden" id="timelineView" aria-live="polite"></section>
+
+        <section class="no-results hidden" id="noResultsView">
+          <div><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg></div>
+          <h2>没有找到日记</h2>
+          <p>换一个关键词，或创建一篇新的记录。</p>
+        </section>
+      </main>
+
+      <aside class="quick-nav" id="quickNav" aria-label="年月快速跳转">
+        <div class="quick-nav-header">
+          <strong>快速跳转</strong>
+          <button class="icon-button" id="closeNavigatorButton" type="button" aria-label="关闭年月导航"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+        </div>
+        <nav id="quickNavList"></nav>
+      </aside>
+    </div>
+
+    <div class="scrim" id="scrim"></div>
+
+    <dialog class="date-dialog" id="dateDialog">
+      <form id="dateForm">
+        <h2>新建日记</h2>
+        <label><span>日期</span><input id="dateInput" type="date" required /></label>
+        <div class="dialog-actions">
+          <button class="text-button" id="cancelDateButton" type="button">取消</button>
+          <button class="primary-button" type="submit">创建</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="year-dialog" id="yearDialog">
+      <div class="year-dialog-header">
+        <div><small>时间导航</small><h2>选择年份</h2></div>
+        <button class="icon-button" id="closeYearButton" type="button" aria-label="关闭年份选择"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <nav class="year-dialog-list" id="yearDialogList" aria-label="年份快速跳转"></nav>
+    </dialog>
+
+    <dialog class="delete-dialog" id="deleteDialog">
+      <form id="deleteForm">
+        <div class="delete-title">
+          <div class="delete-icon"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></svg></div>
+          <h2>删除这篇日记？</h2>
+        </div>
+        <p><span id="deleteDateText"></span> 将被移入回收站，可以通过文件管理器恢复。</p>
+        <div class="dialog-actions">
+          <button class="text-button" id="cancelDeleteButton" type="button">取消</button>
+          <button class="danger-button" type="submit">移入回收站</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="settings-dialog" id="settingsDialog">
+      <div class="settings-header">
+        <div><small>偏好设置</small><h2>设置</h2></div>
+        <button class="icon-button" id="closeSettingsButton" type="button" aria-label="关闭设置"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+
+      <section class="setting-section">
+        <div class="setting-heading"><div><strong>界面缩放</strong><span>调整文字和控件大小</span></div><output id="zoomOutput">110%</output></div>
+        <div class="zoom-control">
+          <button id="zoomOutButton" type="button" aria-label="缩小">−</button>
+          <input id="zoomInput" type="range" min="80" max="150" step="5" value="110" />
+          <button id="zoomInButton" type="button" aria-label="放大">＋</button>
+        </div>
+      </section>
+
+      <section class="setting-section">
+        <div class="setting-heading"><div><strong>年月导航</strong><span>在右侧显示快速跳转目录</span></div><label class="switch"><input id="navigatorToggle" type="checkbox" /><span></span></label></div>
+      </section>
+
+      <section class="setting-section directory-setting">
+        <div class="setting-heading"><div><strong>日记目录</strong><span>仅访问这里的 Markdown 文件</span></div></div>
+        <div class="directory-path" id="settingsDirectoryPath">尚未选择</div>
+        <div class="directory-actions">
+          <button class="secondary-button" id="settingsOpenFolderButton" type="button">在文件管理器中打开</button>
+          <button class="primary-button" id="settingsChooseFolderButton" type="button">更改目录</button>
+        </div>
+      </section>
+    </dialog>
+
+    <dialog class="image-dialog" id="imageDialog">
+      <div class="image-toolbar">
+        <span id="imageCounter">1 / 1</span>
+        <span id="imageZoomText">100%</span>
+        <button id="resetImageZoomButton" type="button">适合窗口</button>
+        <button class="icon-button" id="closeImageButton" type="button" aria-label="关闭图片"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <button class="image-nav image-nav-previous" id="previousImageButton" type="button" aria-label="上一张图片"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+      <div class="image-stage" id="imageStage">
+        <div class="image-canvas" id="imageCanvas"><img id="imagePreview" alt="日记图片预览" decoding="async" /></div>
+      </div>
+      <button class="image-nav image-nav-next" id="nextImageButton" type="button" aria-label="下一张图片"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+    </dialog>
+
+    <div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
+    <script defer src="./vendor/katex/katex.min.js"></script>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

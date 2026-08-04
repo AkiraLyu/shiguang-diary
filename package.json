@@ -1,0 +1,47 @@
+{
+  "name": "daylight-diary",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.mjs",
+  "author": "拾光日记",
+  "desktopName": "dev.local.shiguang.diary",
+  "description": "A fast, local-first Markdown diary viewer and editor.",
+  "scripts": {
+    "start": "electron .",
+    "start:web": "node server.mjs",
+    "dev": "electron .",
+    "prebuild": "node scripts/generate-icon.mjs",
+    "build": "electron-builder --linux AppImage",
+    "test": "node --test && node --check public/app.js && node --check electron/main.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "build": {
+    "appId": "dev.local.shiguang.diary",
+    "productName": "拾光日记",
+    "asar": true,
+    "files": [
+      "electron/**/*",
+      "public/**/*",
+      "package.json"
+    ],
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Utility",
+      "icon": "build/icon.png",
+      "executableName": "shiguang-diary",
+      "syncDesktopName": true,
+      "artifactName": "Shiguang-Diary-${version}-${arch}.${ext}"
+    }
+  },
+  "devDependencies": {
+    "@fontsource/noto-sans-sc": "^5.3.0",
+    "electron": "^43.2.0",
+    "electron-builder": "^26.15.3",
+    "katex": "^0.18.1"
+  }
+}

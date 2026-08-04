@@ -1,0 +1,1493 @@
+import {
+  buildMonthOffsets,
+  findMonthIndexAtOffset,
+  groupEntriesByMonth,
+  virtualRange
+} from './timeline-model.js';
+
+const SAVE_DELAY = 600;
+const VIRTUAL_MONTH_WINDOW = 5;
+const CONTENT_LOAD_CONCURRENCY = 6;
+const desktop = window.diaryAPI || null;
+
+const state = {
+  directorySelected: false,
+  directoryPath: '',
+  entries: [],
+  entryByDate: new Map(),
+  visibleEntries: [],
+  timelineGroups: [],
+  timelineLayoutKey: '',
+  monthOffsets: [0],
+  measuredMonthHeights: new Map(),
+  virtualStart: 0,
+  virtualEnd: 0,
+  virtualScrollFrame: 0,
+  suppressVirtualScroll: false,
+  query: '',
+  zoom: 110,
+  showNavigator: false,
+  editingDate: null,
+  draft: null,
+  pendingDeleteDate: null,
+  deleting: false,
+  previewDate: null,
+  previewIndex: 0,
+  previewZoom: 1,
+  previewRequest: 0,
+  dirty: false,
+  saveTimer: null,
+  saveChain: Promise.resolve(),
+  searchRequest: 0
+};
+
+const elements = {
+  sidebar: document.querySelector('#sidebar'),
+  closeSidebarButton: document.querySelector('#closeSidebarButton'),
+  menuButton: document.querySelector('#menuButton'),
+  scrim: document.querySelector('#scrim'),
+  welcomeChooseButton: document.querySelector('#welcomeChooseButton'),
+  newButton: document.querySelector('#newButton'),
+  searchInput: document.querySelector('#searchInput'),
+  entryCount: document.querySelector('#entryCount'),
+  yearJumpButton: document.querySelector('#yearJumpButton'),
+  yearDialog: document.querySelector('#yearDialog'),
+  yearDialogList: document.querySelector('#yearDialogList'),
+  closeYearButton: document.querySelector('#closeYearButton'),
+  saveStatus: document.querySelector('#saveStatus'),
+  welcomeView: document.querySelector('#welcomeView'),
+  timelineView: document.querySelector('#timelineView'),
+  noResultsView: document.querySelector('#noResultsView'),
+  dateDialog: document.querySelector('#dateDialog'),
+  dateForm: document.querySelector('#dateForm'),
+  dateInput: document.querySelector('#dateInput'),
+  cancelDateButton: document.querySelector('#cancelDateButton'),
+  appShell: document.querySelector('.app-shell'),
+  navigatorButton: document.querySelector('#navigatorButton'),
+  closeNavigatorButton: document.querySelector('#closeNavigatorButton'),
+  quickNav: document.querySelector('#quickNav'),
+  quickNavList: document.querySelector('#quickNavList'),
+  settingsButton: document.querySelector('#settingsButton'),
+  sidebarSettingsButton: document.querySelector('#sidebarSettingsButton'),
+  settingsDialog: document.querySelector('#settingsDialog'),
+  closeSettingsButton: document.querySelector('#closeSettingsButton'),
+  zoomInput: document.querySelector('#zoomInput'),
+  zoomOutput: document.querySelector('#zoomOutput'),
+  zoomOutButton: document.querySelector('#zoomOutButton'),
+  zoomInButton: document.querySelector('#zoomInButton'),
+  navigatorToggle: document.querySelector('#navigatorToggle'),
+  settingsDirectoryPath: document.querySelector('#settingsDirectoryPath'),
+  settingsOpenFolderButton: document.querySelector('#settingsOpenFolderButton'),
+  settingsChooseFolderButton: document.querySelector('#settingsChooseFolderButton'),
+  imageDialog: document.querySelector('#imageDialog'),
+  imagePreview: document.querySelector('#imagePreview'),
+  imageCounter: document.querySelector('#imageCounter'),
+  imageZoomText: document.querySelector('#imageZoomText'),
+  imageStage: document.querySelector('#imageStage'),
+  imageCanvas: document.querySelector('#imageCanvas'),
+  resetImageZoomButton: document.querySelector('#resetImageZoomButton'),
+  previousImageButton: document.querySelector('#previousImageButton'),
+  nextImageButton: document.querySelector('#nextImageButton'),
+  closeImageButton: document.querySelector('#closeImageButton'),
+  deleteDialog: document.querySelector('#deleteDialog'),
+  deleteForm: document.querySelector('#deleteForm'),
+  deleteDateText: document.querySelector('#deleteDateText'),
+  cancelDeleteButton: document.querySelector('#cancelDeleteButton'),
+  snackbar: document.querySelector('#snackbar')
+};
+
+const dateFormatters = {
+  weekday: new Intl.DateTimeFormat('zh-CN', { weekday: 'long' }),
+  month: new Intl.DateTimeFormat('zh-CN', { month: 'short' }),
+  full: new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })
+};
+
+function dateFromKey(key) {
+  const [year, month, day] = key.split('-').map(Number);
+  return new Date(year, month - 1, day, 12);
+}
+
+function todayKey() {
+  const now = new Date();
+  return [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+    .map((part, index) => index === 0 ? String(part) : String(part).padStart(2, '0'))
+    .join('-');
+}
+
+function creationTimestamp() {
+  const now = new Date();
+  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+    .map((part, index) => index === 0 ? String(part) : String(part).padStart(2, '0'))
+    .join('-');
+  const time = [now.getHours(), now.getMinutes()].map((part) => String(part).padStart(2, '0')).join(':');
+  return `${date} ${time}`;
+}
+
+function createTemplate() {
+  return `---\n时间: ${creationTimestamp()}\n天气:\n地点:\n---\n\n`;
+}
+
+function extractImages(markdown) {
+  const pattern = /!\[([^\]]*)\]\((?:<([^>]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\)/g;
+  return [...String(markdown || '').matchAll(pattern)].map((match) => ({
+    alt: match[1] || '日记图片',
+    source: match[2] || match[3]
+  }));
+}
+
+function removeImages(markdown) {
+  return String(markdown || '').replace(/!\[([^\]]*)\]\((?:<([^>]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\)/g, '');
+}
+
+function parseEntry(date, content) {
+  const normalized = String(content || '').replace(/\r\n/g, '\n');
+  const fields = { 时间: '', 天气: '', 地点: '' };
+  let body = normalized;
+  if (normalized.startsWith('---\n')) {
+    const closing = normalized.indexOf('\n---', 4);
+    if (closing !== -1) {
+      for (const line of normalized.slice(4, closing).split('\n')) {
+        const colon = line.indexOf(':');
+        if (colon === -1) continue;
+        const key = line.slice(0, colon).trim();
+        if (Object.hasOwn(fields, key)) fields[key] = line.slice(colon + 1).trim();
+      }
+      body = normalized.slice(closing + 4).replace(/^\n+/, '');
+    }
+  }
+  const excerpt = body
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[#>*_`\[\]()!-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  return { date, content: normalized, fields, body, excerpt, images: extractImages(body) };
+}
+
+function normalizeEntry(entry) {
+  if (typeof entry === 'string') entry = { date: entry };
+  if (entry.content !== undefined) return parseEntry(entry.date, entry.content);
+  return {
+    date: entry.date,
+    content: undefined,
+    fields: {
+      时间: entry.fields?.时间 || '',
+      天气: entry.fields?.天气 || entry.weather || '',
+      地点: entry.fields?.地点 || entry.location || ''
+    },
+    body: '',
+    excerpt: entry.excerpt || '',
+    images: []
+  };
+}
+
+function rebuildEntryIndex() {
+  state.entryByDate = new Map(state.entries.map((entry) => [entry.date, entry]));
+}
+
+function entryForDate(date) {
+  return state.entryByDate.get(date);
+}
+
+function cleanValue(value) {
+  return String(value || '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+function serializeDraft(draft) {
+  const line = (key, value) => `${key}:${value ? ` ${cleanValue(value)}` : ''}`;
+  return `---\n${line('时间', draft.fields.时间)}\n${line('天气', draft.fields.天气)}\n${line('地点', draft.fields.地点)}\n---\n\n${draft.body.replace(/\r\n/g, '\n')}`;
+}
+
+async function fetchJson(path, options = {}) {
+  const response = await fetch(path, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `请求失败 (${response.status})`);
+  return data;
+}
+
+const dataSource = desktop ? {
+  async getConfig() {
+    return desktop.getConfig();
+  },
+  async updateConfig(patch) {
+    return desktop.updateConfig(patch);
+  },
+  async status() {
+    return desktop.getStatus();
+  },
+  async chooseDirectory() {
+    return desktop.chooseDirectory();
+  },
+  async listEntries() {
+    return desktop.listEntries();
+  },
+  async readEntry(date) {
+    return desktop.readEntry(date);
+  },
+  async readImage(date, source) {
+    return desktop.readImage(date, source);
+  },
+  async writeEntry(date, content) {
+    return desktop.writeEntry(date, content);
+  },
+  async deleteEntry(date) {
+    return desktop.deleteEntry(date);
+  },
+  async searchEntries(query) {
+    return desktop.searchEntries(query);
+  },
+  async openDirectory() {
+    return desktop.openDirectory();
+  }
+} : {
+  async getConfig() {
+    return { directoryPath: 'Diary', zoom: 110, showNavigator: false };
+  },
+  async updateConfig(patch) {
+    if (patch.zoom) document.documentElement.style.zoom = String(Number(patch.zoom) / 100);
+    return { zoom: patch.zoom || state.zoom, showNavigator: patch.showNavigator ?? state.showNavigator };
+  },
+  async status() {
+    return { selected: true, path: 'Diary' };
+  },
+  async chooseDirectory() {
+    throw new Error('目录选择仅在桌面应用中可用');
+  },
+  async listEntries() {
+    const data = await fetchJson('/api/entries');
+    return { path: 'Diary', entries: data.entries };
+  },
+  async readEntry(date) {
+    const data = await fetchJson(`/api/entries/${date}`);
+    return parseEntry(date, data.content);
+  },
+  async readImage(date, source) {
+    return `/api/images/${date}?src=${encodeURIComponent(source)}`;
+  },
+  async writeEntry(date, content) {
+    return fetchJson(`/api/entries/${date}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+      body: content
+    });
+  },
+  async deleteEntry(date) {
+    return fetchJson(`/api/entries/${date}`, { method: 'DELETE' });
+  },
+  async searchEntries(query) {
+    const data = await fetchJson(`/api/search?q=${encodeURIComponent(query)}`);
+    return data.entries;
+  },
+  async openDirectory() {
+    throw new Error('请在桌面应用中使用此功能');
+  }
+};
+
+let snackbarTimer;
+function showSnackbar(message) {
+  clearTimeout(snackbarTimer);
+  elements.snackbar.textContent = message;
+  elements.snackbar.classList.add('show');
+  snackbarTimer = setTimeout(() => elements.snackbar.classList.remove('show'), 2600);
+}
+
+function setSaveStatus(status, text) {
+  elements.saveStatus.className = `save-status ${status}`;
+  elements.saveStatus.querySelector('b').textContent = text;
+}
+
+function showSelectedState() {
+  elements.newButton.disabled = false;
+  elements.searchInput.disabled = false;
+  elements.yearJumpButton.disabled = state.entries.length === 0;
+  elements.settingsDirectoryPath.textContent = state.directoryPath;
+  elements.settingsDirectoryPath.title = state.directoryPath;
+  elements.settingsOpenFolderButton.disabled = !desktop;
+  elements.welcomeView.classList.add('hidden');
+}
+
+function showWelcomeState() {
+  state.directorySelected = false;
+  elements.welcomeView.classList.remove('hidden');
+  elements.timelineView.classList.add('hidden');
+  elements.noResultsView.classList.add('hidden');
+  elements.newButton.disabled = true;
+  elements.searchInput.disabled = true;
+  elements.yearJumpButton.disabled = true;
+  elements.settingsDirectoryPath.textContent = '尚未选择';
+  elements.settingsOpenFolderButton.disabled = true;
+}
+
+function closeSidebar() {
+  elements.sidebar.classList.remove('open');
+  elements.scrim.classList.remove('show');
+}
+
+function openSidebar() {
+  elements.sidebar.classList.add('open');
+  elements.scrim.classList.add('show');
+}
+
+function applyNavigatorVisibility() {
+  elements.appShell.classList.toggle('navigator-hidden', !state.showNavigator);
+  elements.quickNav.inert = !state.showNavigator;
+  elements.quickNav.setAttribute('aria-hidden', String(!state.showNavigator));
+  elements.navigatorToggle.checked = state.showNavigator;
+  elements.navigatorButton.setAttribute('aria-pressed', String(state.showNavigator));
+}
+
+async function setNavigatorVisibility(visible) {
+  state.showNavigator = Boolean(visible);
+  applyNavigatorVisibility();
+  try {
+    await dataSource.updateConfig({ showNavigator: state.showNavigator });
+  } catch (error) {
+    showSnackbar(`设置保存失败：${error.message}`);
+  }
+}
+
+function updateZoomDisplay(value) {
+  const zoom = Math.min(150, Math.max(80, Math.round(Number(value) / 5) * 5));
+  state.zoom = zoom;
+  elements.zoomInput.value = String(zoom);
+  elements.zoomOutput.textContent = `${zoom}%`;
+  return zoom;
+}
+
+let zoomTimer;
+let timelineResizeTimer;
+function scheduleZoom(value) {
+  const zoom = updateZoomDisplay(value);
+  clearTimeout(zoomTimer);
+  zoomTimer = setTimeout(async () => {
+    try {
+      await dataSource.updateConfig({ zoom });
+    } catch (error) {
+      showSnackbar(`缩放设置保存失败：${error.message}`);
+    }
+  }, 100);
+}
+
+function openSettings() {
+  elements.settingsDirectoryPath.textContent = state.directoryPath || '尚未选择';
+  elements.settingsDirectoryPath.title = state.directoryPath || '';
+  elements.settingsOpenFolderButton.disabled = !desktop || !state.directorySelected;
+  updateZoomDisplay(state.zoom);
+  applyNavigatorVisibility();
+  if (!elements.settingsDialog.open) elements.settingsDialog.showModal();
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#039;');
+}
+
+function renderMath(source, displayMode = false) {
+  try {
+    if (window.katex) {
+      const rendered = window.katex.renderToString(source.trim(), {
+        displayMode,
+        throwOnError: false,
+        strict: 'ignore',
+        trust: false,
+        output: 'htmlAndMathml'
+      });
+      return displayMode ? `<div class="math-block">${rendered}</div>` : `<span class="math-inline">${rendered}</span>`;
+    }
+  } catch {
+    // Fall through to readable source when KaTeX cannot parse the expression.
+  }
+  const fallback = `<code class="math-fallback">${escapeHtml(source)}</code>`;
+  return displayMode ? `<div class="math-block">${fallback}</div>` : fallback;
+}
+
+function renderInline(value) {
+  const tokens = [];
+  const protect = (html) => {
+    const token = `\u0000TOKEN${tokens.length}\u0000`;
+    tokens.push(html);
+    return token;
+  };
+  let raw = String(value)
+    .replace(/`([^`]+)`/g, (_, code) => protect(`<code>${escapeHtml(code)}</code>`))
+    .replace(/\\\((.+?)\\\)/g, (_, formula) => protect(renderMath(formula, false)))
+    .replace(/(^|[^\\])\$([^$\n]+?)\$/g, (_, prefix, formula) => `${prefix}${protect(renderMath(formula, false))}`);
+  let output = escapeHtml(raw);
+  output = output
+    .replace(/\[([^\]]+)]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/__([^_]+)__/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+    .replace(/~~([^~]+)~~/g, '<del>$1</del>');
+  tokens.forEach((token, index) => {
+    output = output.replace(`\u0000TOKEN${index}\u0000`, token);
+  });
+  return output;
+}
+
+function markdownToHtml(markdown) {
+  const lines = removeImages(markdown).replace(/\r\n/g, '\n').split('\n');
+  const html = [];
+  let paragraph = [];
+  let listType = null;
+  let codeLines = [];
+  let inCode = false;
+  let mathBlock = null;
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    html.push(`<p>${paragraph.map(renderInline).join('<br>')}</p>`);
+    paragraph = [];
+  };
+  const closeList = () => {
+    if (!listType) return;
+    html.push(`</${listType}>`);
+    listType = null;
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (mathBlock) {
+      if (trimmed.endsWith(mathBlock.closing)) {
+        mathBlock.lines.push(line.slice(0, line.lastIndexOf(mathBlock.closing)));
+        html.push(renderMath(mathBlock.lines.join('\n'), true));
+        mathBlock = null;
+      } else {
+        mathBlock.lines.push(line);
+      }
+      continue;
+    }
+
+    if (line.startsWith('```')) {
+      flushParagraph();
+      closeList();
+      if (inCode) {
+        html.push(`<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+        codeLines = [];
+      }
+      inCode = !inCode;
+      continue;
+    }
+    const mathOpening = trimmed.startsWith('$$') ? { opening: '$$', closing: '$$' }
+      : trimmed.startsWith('\\[') ? { opening: '\\[', closing: '\\]' }
+        : null;
+    if (mathOpening) {
+      flushParagraph();
+      closeList();
+      const content = trimmed.slice(mathOpening.opening.length);
+      if (content.endsWith(mathOpening.closing)) {
+        html.push(renderMath(content.slice(0, -mathOpening.closing.length), true));
+      } else {
+        mathBlock = { closing: mathOpening.closing, lines: [content] };
+      }
+      continue;
+    }
+    if (inCode) {
+      codeLines.push(line);
+      continue;
+    }
+    const heading = /^(#{1,4})\s+(.+)$/.exec(line);
+    if (heading) {
+      flushParagraph();
+      closeList();
+      html.push(`<h${heading[1].length}>${renderInline(heading[2])}</h${heading[1].length}>`);
+      continue;
+    }
+    if (/^\s*(---|\*\*\*)\s*$/.test(line)) {
+      flushParagraph();
+      closeList();
+      html.push('<hr>');
+      continue;
+    }
+    const quote = /^>\s?(.*)$/.exec(line);
+    if (quote) {
+      flushParagraph();
+      closeList();
+      html.push(`<blockquote>${renderInline(quote[1])}</blockquote>`);
+      continue;
+    }
+    const unordered = /^\s*[-*+]\s+(.+)$/.exec(line);
+    const ordered = /^\s*\d+[.)]\s+(.+)$/.exec(line);
+    if (unordered || ordered) {
+      flushParagraph();
+      const nextType = unordered ? 'ul' : 'ol';
+      if (listType !== nextType) {
+        closeList();
+        listType = nextType;
+        html.push(`<${listType}>`);
+      }
+      html.push(`<li>${renderInline((unordered || ordered)[1])}</li>`);
+      continue;
+    }
+    if (!line.trim()) {
+      flushParagraph();
+      closeList();
+      continue;
+    }
+    closeList();
+    paragraph.push(line);
+  }
+  if (mathBlock) html.push(renderMath(mathBlock.lines.join('\n'), true));
+  if (inCode) html.push(`<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+  flushParagraph();
+  closeList();
+  return html.join('\n');
+}
+
+function metadataHtml(entry) {
+  const parts = [];
+  if (entry.fields.时间) {
+    parts.push(`<span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg>${escapeHtml(entry.fields.时间)}</span>`);
+  }
+  if (entry.fields.天气) {
+    parts.push(`<span><svg viewBox="0 0 24 24"><circle cx="8" cy="9" r="3.5"/><path d="M12 14h6a3 3 0 0 0 0-6 4.5 4.5 0 0 0-8 1.5"/></svg>${escapeHtml(entry.fields.天气)}</span>`);
+  }
+  if (entry.fields.地点) {
+    parts.push(`<span><svg viewBox="0 0 24 24"><path d="M18 10c0 4.5-6 10-6 10S6 14.5 6 10a6 6 0 1 1 12 0Z"/><circle cx="12" cy="10" r="2"/></svg>${escapeHtml(entry.fields.地点)}</span>`);
+  }
+  return parts.join('');
+}
+
+function editorHtml(entry) {
+  const draft = state.draft;
+  return `
+    <div class="bubble-header">
+      <div class="bubble-heading"><strong>${dateFormatters.weekday.format(dateFromKey(entry.date))} · 编辑中</strong></div>
+    </div>
+    <div class="editor-meta">
+      <label><span>天气</span><input data-field="天气" value="${escapeHtml(draft.fields.天气)}" placeholder="今天的天气"></label>
+      <label><span>地点</span><input data-field="地点" value="${escapeHtml(draft.fields.地点)}" placeholder="此刻在哪里"></label>
+    </div>
+    <textarea class="bubble-editor" data-role="editor" spellcheck="true" placeholder="写下此刻……">${escapeHtml(draft.body)}</textarea>
+    <div class="editor-footer"><small>内容会自动保存</small><button type="button" data-action="done" data-date="${entry.date}">完成</button></div>`;
+}
+
+function galleryHtml(entry) {
+  if (!entry.images?.length) return '';
+  const items = entry.images.slice(0, 3).map((image, index) => `
+    <button class="bubble-thumbnail" type="button" data-action="image" data-date="${entry.date}" data-image-index="${index}" aria-label="查看图片：${escapeHtml(image.alt)}">
+      <span class="thumbnail-placeholder">载入图片</span>
+      ${index === 2 && entry.images.length > 3 ? `<span class="image-more">+${entry.images.length - 3}</span>` : ''}
+    </button>`).join('');
+  return `<div class="bubble-images" data-gallery-date="${entry.date}">${items}</div>`;
+}
+
+function viewerHtml(entry) {
+  const content = entry.content === undefined
+    ? `<p class="bubble-empty bubble-loading">${escapeHtml(entry.excerpt || '载入中…')}</p>`
+    : entry.body.trim()
+      ? markdownToHtml(entry.body)
+      : '<p class="bubble-empty">这一天还没有写下正文。</p>';
+  return `
+    <div class="bubble-header">
+      <div class="bubble-heading">
+        <strong>${dateFormatters.weekday.format(dateFromKey(entry.date))}</strong>
+        <div class="bubble-meta">${metadataHtml(entry)}</div>
+      </div>
+      <div class="bubble-actions">
+        <button class="bubble-action danger-action" type="button" data-action="delete" data-date="${entry.date}" aria-label="删除这篇日记" title="删除">
+          <svg viewBox="0 0 24 24"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></svg>
+        </button>
+        <button class="bubble-action" type="button" data-action="edit" data-date="${entry.date}" aria-label="编辑这篇日记" title="编辑">
+          <svg viewBox="0 0 24 24"><path d="m4 20 4-1 11-11a2.1 2.1 0 0 0-3-3L5 16l-1 4Z"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="bubble-body">${content}</div>
+    ${galleryHtml(entry)}`;
+}
+
+function renderQuickNavigator() {
+  elements.entryCount.textContent = `${state.entries.length} 篇`;
+  elements.yearJumpButton.disabled = state.entries.length === 0;
+  elements.yearDialogList.replaceChildren();
+  elements.quickNavList.replaceChildren();
+  const groups = new Map();
+  for (const entry of state.entries) {
+    const year = entry.date.slice(0, 4);
+    const month = entry.date.slice(0, 7);
+    if (!groups.has(year)) groups.set(year, new Map());
+    groups.get(year).set(month, (groups.get(year).get(month) || 0) + 1);
+  }
+  const fragment = document.createDocumentFragment();
+  const yearFragment = document.createDocumentFragment();
+  for (const [year, months] of groups) {
+    const yearCount = [...months.values()].reduce((total, count) => total + count, 0);
+    const yearButton = document.createElement('button');
+    yearButton.type = 'button';
+    yearButton.className = 'year-choice';
+    yearButton.dataset.jumpYear = year;
+    yearButton.innerHTML = `<span>${year}</span><span>${yearCount}</span>`;
+    yearFragment.append(yearButton);
+
+    const yearLabel = document.createElement('div');
+    yearLabel.className = 'quick-year';
+    yearLabel.textContent = year;
+    fragment.append(yearLabel);
+    for (const [month, count] of months) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'quick-month';
+      button.dataset.jump = month;
+      button.innerHTML = `<span>${Number(month.slice(5))} 月</span><span>${count}</span>`;
+      fragment.append(button);
+    }
+  }
+  elements.yearDialogList.append(yearFragment);
+  elements.quickNavList.append(fragment);
+}
+
+function prepareVisibleEntries() {
+  if (!state.query) state.visibleEntries = state.entries;
+}
+
+function timelineArticleHtml(entry) {
+  const date = dateFromKey(entry.date);
+  return `<article class="timeline-entry" data-date="${entry.date}">
+    <time class="timeline-date" datetime="${entry.date}" title="${dateFormatters.full.format(date)}">
+      <strong>${String(date.getDate()).padStart(2, '0')}</strong>
+      <span>${dateFormatters.month.format(date)}</span>
+    </time>
+    <span class="timeline-dot" aria-hidden="true"></span>
+    <div class="bubble${state.editingDate === entry.date ? ' editing' : ''}">
+      ${state.editingDate === entry.date ? editorHtml(entry) : viewerHtml(entry)}
+    </div>
+  </article>`;
+}
+
+function createMonthSection(group, index) {
+  const section = document.createElement('section');
+  section.className = 'timeline-month-section';
+  section.dataset.monthSection = group.key;
+  section.dataset.monthIndex = String(index);
+  section.innerHTML = `${group.yearBoundary
+    ? `<div class="timeline-year" data-year-marker="${group.year}">${group.year}</div>`
+    : ''}
+    <div class="timeline-month" data-month="${group.key}">${Number(group.key.slice(5))} 月</div>
+    ${group.entries.map(timelineArticleHtml).join('')}`;
+  return section;
+}
+
+function captureRenderedMonthHeights() {
+  elements.timelineView.querySelectorAll('[data-month-section]').forEach((section) => {
+    const height = section.offsetHeight;
+    if (height > 0) state.measuredMonthHeights.set(section.dataset.monthSection, height);
+  });
+}
+
+function refreshMonthOffsets() {
+  state.monthOffsets = buildMonthOffsets(state.timelineGroups, state.measuredMonthHeights);
+}
+
+function recycleVirtualWindow(range, scrollTop) {
+  const inner = elements.timelineView.querySelector('.timeline-inner');
+  const overlaps = range.start < state.virtualEnd && range.end > state.virtualStart;
+  if (!inner || !overlaps) return false;
+
+  const anchorIndex = Math.max(range.start, state.virtualStart);
+  const anchor = inner.querySelector(`[data-month-index="${anchorIndex}"]`);
+  const anchorTop = anchor?.getBoundingClientRect().top;
+  const oldStart = state.virtualStart;
+  const oldEnd = state.virtualEnd;
+  inner.querySelectorAll('[data-month-index]').forEach((section) => {
+    const index = Number(section.dataset.monthIndex);
+    if (index < range.start || index >= range.end) section.remove();
+  });
+
+  let firstSection = inner.querySelector('[data-month-index]');
+  for (let index = Math.min(oldStart, range.end) - 1; index >= range.start; index -= 1) {
+    const section = createMonthSection(state.timelineGroups[index], index);
+    inner.insertBefore(section, firstSection || inner.querySelector('.timeline-spacer-bottom'));
+    firstSection = section;
+  }
+  const bottomSpacer = inner.querySelector('.timeline-spacer-bottom');
+  for (let index = Math.max(oldEnd, range.start); index < range.end; index += 1) {
+    inner.insertBefore(createMonthSection(state.timelineGroups[index], index), bottomSpacer);
+  }
+
+  inner.querySelector('.timeline-spacer-top').style.height = `${state.monthOffsets[range.start]}px`;
+  bottomSpacer.style.height = `${state.monthOffsets.at(-1) - state.monthOffsets[range.end]}px`;
+  state.virtualStart = range.start;
+  state.virtualEnd = range.end;
+  state.suppressVirtualScroll = true;
+  elements.timelineView.scrollTop = scrollTop;
+  if (anchor && Number.isFinite(anchorTop)) {
+    elements.timelineView.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+  }
+  requestAnimationFrame(() => {
+    state.suppressVirtualScroll = false;
+  });
+  observeUnloadedEntries();
+  observeGalleries();
+  return true;
+}
+
+function renderVirtualWindow(centerIndex, { scrollTop = elements.timelineView.scrollTop, jumpMonth = null, force = false } = {}) {
+  if (!state.timelineGroups.length) return;
+  captureRenderedMonthHeights();
+  refreshMonthOffsets();
+  const range = virtualRange(state.timelineGroups.length, centerIndex, VIRTUAL_MONTH_WINDOW);
+  if (!force && range.start === state.virtualStart && range.end === state.virtualEnd) return;
+  if (!force && recycleVirtualWindow(range, scrollTop)) return;
+
+  const inner = document.createElement('div');
+  inner.className = 'timeline-inner';
+  const topSpacer = document.createElement('div');
+  topSpacer.className = 'timeline-spacer timeline-spacer-top';
+  topSpacer.style.height = `${state.monthOffsets[range.start]}px`;
+  inner.append(topSpacer);
+  for (let index = range.start; index < range.end; index += 1) {
+    inner.append(createMonthSection(state.timelineGroups[index], index));
+  }
+  const bottomSpacer = document.createElement('div');
+  bottomSpacer.className = 'timeline-spacer timeline-spacer-bottom';
+  bottomSpacer.style.height = `${state.monthOffsets.at(-1) - state.monthOffsets[range.end]}px`;
+  inner.append(bottomSpacer);
+
+  state.virtualStart = range.start;
+  state.virtualEnd = range.end;
+  state.suppressVirtualScroll = true;
+  elements.timelineView.replaceChildren(inner);
+  elements.timelineView.scrollTop = scrollTop;
+  if (jumpMonth) {
+    const target = inner.querySelector(`[data-month="${jumpMonth}"]`);
+    if (target) {
+      const section = target.closest('[data-month-section]');
+      elements.timelineView.scrollTop = (section?.offsetTop || 0) + target.offsetTop;
+      target.classList.add('jump-target');
+    }
+  }
+  requestAnimationFrame(() => {
+    state.suppressVirtualScroll = false;
+  });
+  observeUnloadedEntries();
+  observeGalleries();
+}
+
+function renderTimeline({ preserveScroll = false, targetMonth = null } = {}) {
+  const previousScrollTop = preserveScroll ? elements.timelineView.scrollTop : 0;
+  const previousGroup = state.timelineGroups.length
+    ? state.timelineGroups[Math.min(state.timelineGroups.length - 1, Math.floor((state.virtualStart + state.virtualEnd) / 2))]
+    : null;
+  captureRenderedMonthHeights();
+  prepareVisibleEntries();
+  elements.timelineView.replaceChildren();
+
+  if (!state.visibleEntries.length) {
+    state.timelineGroups = [];
+    state.monthOffsets = [0];
+    elements.timelineView.classList.add('hidden');
+    elements.noResultsView.classList.remove('hidden');
+    return;
+  }
+
+  elements.noResultsView.classList.add('hidden');
+  elements.timelineView.classList.remove('hidden');
+  const layoutKey = `${state.query}\u0000${state.visibleEntries.length}\u0000${state.visibleEntries[0].date}\u0000${state.visibleEntries.at(-1).date}`;
+  if (state.timelineLayoutKey !== layoutKey) {
+    state.timelineLayoutKey = layoutKey;
+    state.measuredMonthHeights.clear();
+  }
+  state.timelineGroups = groupEntriesByMonth(state.visibleEntries);
+  refreshMonthOffsets();
+
+  let centerIndex = 0;
+  if (targetMonth) {
+    centerIndex = state.timelineGroups.findIndex((group) => group.key === targetMonth);
+  } else if (preserveScroll && previousGroup) {
+    centerIndex = state.timelineGroups.findIndex((group) => group.key === previousGroup.key);
+  }
+  if (centerIndex < 0) centerIndex = 0;
+  renderVirtualWindow(centerIndex, {
+    scrollTop: targetMonth ? state.monthOffsets[centerIndex] : previousScrollTop,
+    jumpMonth: targetMonth,
+    force: true
+  });
+}
+
+function handleVirtualTimelineScroll() {
+  if (state.suppressVirtualScroll || state.virtualScrollFrame || !state.timelineGroups.length) return;
+  state.virtualScrollFrame = requestAnimationFrame(() => {
+    state.virtualScrollFrame = 0;
+    const sections = [...elements.timelineView.querySelectorAll('[data-month-index]')];
+    if (!sections.length) return;
+    const center = elements.timelineView.scrollTop + elements.timelineView.clientHeight / 2;
+    const visibleSection = sections.find((section) => center >= section.offsetTop && center < section.offsetTop + section.offsetHeight);
+    let centerIndex;
+    if (visibleSection) {
+      centerIndex = Number(visibleSection.dataset.monthIndex);
+    } else {
+      captureRenderedMonthHeights();
+      refreshMonthOffsets();
+      centerIndex = findMonthIndexAtOffset(state.monthOffsets, center);
+    }
+    if (centerIndex < 0) return;
+    const nearStart = centerIndex <= state.virtualStart + 1 && state.virtualStart > 0;
+    const nearEnd = centerIndex >= state.virtualEnd - 2 && state.virtualEnd < state.timelineGroups.length;
+    if (nearStart || nearEnd || !visibleSection) renderVirtualWindow(centerIndex);
+  });
+}
+
+let contentObserver;
+const contentRequests = new Map();
+const contentLoadQueue = [];
+let activeContentLoads = 0;
+
+function drainContentLoadQueue() {
+  while (activeContentLoads < CONTENT_LOAD_CONCURRENCY && contentLoadQueue.length) {
+    const item = contentLoadQueue.shift();
+    activeContentLoads += 1;
+    Promise.resolve()
+      .then(item.task)
+      .then(item.resolve, item.reject)
+      .finally(() => {
+        activeContentLoads -= 1;
+        drainContentLoadQueue();
+      });
+  }
+}
+
+function enqueueContentLoad(task, priority = false) {
+  return new Promise((resolve, reject) => {
+    const item = { task, resolve, reject };
+    if (priority) contentLoadQueue.unshift(item);
+    else contentLoadQueue.push(item);
+    drainContentLoadQueue();
+  });
+}
+
+function observeUnloadedEntries() {
+  contentObserver?.disconnect();
+  const unloadedElements = [...elements.timelineView.querySelectorAll('.timeline-entry')].filter((element) => (
+    entryForDate(element.dataset.date)?.content === undefined
+  ));
+  if (!unloadedElements.length) return;
+  contentObserver = new IntersectionObserver((observations) => {
+    const rootBounds = elements.timelineView.getBoundingClientRect();
+    const viewportCenter = rootBounds.top + rootBounds.height / 2;
+    const visible = observations
+      .filter((observation) => observation.isIntersecting)
+      .sort((a, b) => Math.abs(a.boundingClientRect.top - viewportCenter)
+        - Math.abs(b.boundingClientRect.top - viewportCenter));
+    for (const observation of visible) {
+      contentObserver.unobserve(observation.target);
+      void loadEntryContent(observation.target.dataset.date);
+    }
+  }, { root: elements.timelineView, rootMargin: '1000px 0px' });
+  unloadedElements.forEach((element) => contentObserver.observe(element));
+}
+
+async function loadEntryContent(date, { priority = false } = {}) {
+  const entry = entryForDate(date);
+  if (!entry || entry.content !== undefined) return entry;
+  if (!contentRequests.has(date)) {
+    const request = enqueueContentLoad(async () => {
+      try {
+        const loaded = normalizeEntry(await dataSource.readEntry(date));
+        Object.assign(entry, loaded);
+        const element = elements.timelineView.querySelector(`.timeline-entry[data-date="${date}"]`);
+        if (element && state.editingDate !== date) {
+          element.querySelector('.bubble').innerHTML = viewerHtml(entry);
+          observeGalleries();
+        }
+        return entry;
+      } catch (error) {
+        showSnackbar(`读取失败：${error.message}`);
+        return null;
+      }
+    }, priority);
+    contentRequests.set(date, request);
+    void request.finally(() => {
+      if (contentRequests.get(date) === request) contentRequests.delete(date);
+    });
+  }
+  return contentRequests.get(date);
+}
+
+const imageCache = new Map();
+let galleryObserver;
+
+async function resolveImageUrl(entry, index) {
+  const image = entry.images[index];
+  if (!image) throw new Error('图片不存在');
+  const key = `${entry.date}\u0000${image.source}`;
+  if (!imageCache.has(key)) {
+    const request = dataSource.readImage(entry.date, image.source).catch((error) => {
+      imageCache.delete(key);
+      throw error;
+    });
+    imageCache.set(key, request);
+  }
+  return imageCache.get(key);
+}
+
+function waitForImageWorkSlot() {
+  return new Promise((resolve) => {
+    if ('requestIdleCallback' in window) {
+      window.requestIdleCallback(resolve, { timeout: 120 });
+    } else {
+      setTimeout(resolve, 16);
+    }
+  });
+}
+
+async function hydrateGallery(gallery) {
+  if (gallery.dataset.loaded === 'true') return;
+  gallery.dataset.loaded = 'true';
+  const entry = entryForDate(gallery.dataset.galleryDate);
+  if (!entry) return;
+  for (const button of gallery.querySelectorAll('.bubble-thumbnail')) {
+    await waitForImageWorkSlot();
+    if (!gallery.isConnected) return;
+    const index = Number(button.dataset.imageIndex);
+    try {
+      const url = await resolveImageUrl(entry, index);
+      const image = document.createElement('img');
+      image.alt = entry.images[index].alt;
+      image.loading = 'lazy';
+      image.decoding = 'async';
+      image.fetchPriority = 'low';
+      image.src = url;
+      await Promise.race([
+        image.decode().catch(() => undefined),
+        new Promise((resolve) => setTimeout(resolve, 200))
+      ]);
+      if (!button.isConnected) return;
+      button.querySelector('.thumbnail-placeholder')?.replaceWith(image);
+    } catch {
+      const placeholder = button.querySelector('.thumbnail-placeholder');
+      if (placeholder) placeholder.textContent = '无法读取';
+    }
+  }
+}
+
+function observeGalleries() {
+  galleryObserver?.disconnect();
+  galleryObserver = new IntersectionObserver((observations) => {
+    for (const observation of observations) {
+      if (!observation.isIntersecting) continue;
+      galleryObserver.unobserve(observation.target);
+      void hydrateGallery(observation.target);
+    }
+  }, { root: elements.timelineView, rootMargin: '420px' });
+  elements.timelineView.querySelectorAll('.bubble-images:not([data-loaded="true"])').forEach((gallery) => galleryObserver.observe(gallery));
+}
+
+function currentPreviewEntry() {
+  return entryForDate(state.previewDate);
+}
+
+function layoutImagePreview({ center = false } = {}) {
+  const stageWidth = elements.imageStage.clientWidth;
+  const stageHeight = elements.imageStage.clientHeight;
+  const naturalWidth = elements.imagePreview.naturalWidth;
+  const naturalHeight = elements.imagePreview.naturalHeight;
+  if (!stageWidth || !stageHeight || !naturalWidth || !naturalHeight) return;
+
+  const fitScale = Math.min(
+    Math.max(1, stageWidth - 48) / naturalWidth,
+    Math.max(1, stageHeight - 48) / naturalHeight,
+    1
+  );
+  const width = Math.max(1, naturalWidth * fitScale * state.previewZoom);
+  const height = Math.max(1, naturalHeight * fitScale * state.previewZoom);
+  elements.imagePreview.style.width = `${width}px`;
+  elements.imagePreview.style.height = `${height}px`;
+  elements.imageCanvas.style.width = `${Math.max(stageWidth, width + 48)}px`;
+  elements.imageCanvas.style.height = `${Math.max(stageHeight, height + 48)}px`;
+
+  if (center) {
+    elements.imageStage.scrollLeft = Math.max(0, (elements.imageStage.scrollWidth - stageWidth) / 2);
+    elements.imageStage.scrollTop = Math.max(0, (elements.imageStage.scrollHeight - stageHeight) / 2);
+  }
+}
+
+function setImageZoom(value, pointer = null) {
+  const nextZoom = Math.min(5, Math.max(0.25, Number(value) || 1));
+  const stage = elements.imageStage;
+  const rect = stage.getBoundingClientRect();
+  const pointX = pointer ? pointer.clientX - rect.left : stage.clientWidth / 2;
+  const pointY = pointer ? pointer.clientY - rect.top : stage.clientHeight / 2;
+  const ratioX = (stage.scrollLeft + pointX) / Math.max(1, stage.scrollWidth);
+  const ratioY = (stage.scrollTop + pointY) / Math.max(1, stage.scrollHeight);
+
+  state.previewZoom = nextZoom;
+  elements.imageZoomText.textContent = `${Math.round(nextZoom * 100)}%`;
+  layoutImagePreview();
+
+  requestAnimationFrame(() => {
+    stage.scrollLeft = ratioX * stage.scrollWidth - pointX;
+    stage.scrollTop = ratioY * stage.scrollHeight - pointY;
+  });
+}
+
+function resetImageZoom() {
+  state.previewZoom = 1;
+  elements.imageZoomText.textContent = '100%';
+  layoutImagePreview({ center: true });
+}
+
+async function showPreviewImage(index) {
+  const entry = currentPreviewEntry();
+  const count = entry?.images?.length || 0;
+  if (!entry || !count) return;
+
+  const normalizedIndex = ((Number(index) || 0) % count + count) % count;
+  const requestId = ++state.previewRequest;
+  state.previewIndex = normalizedIndex;
+  state.previewZoom = 1;
+  elements.imageCounter.textContent = `${normalizedIndex + 1} / ${count}`;
+  elements.imageZoomText.textContent = '100%';
+  elements.previousImageButton.disabled = count < 2;
+  elements.nextImageButton.disabled = count < 2;
+  elements.imagePreview.alt = entry.images[normalizedIndex]?.alt || '日记图片预览';
+  elements.imagePreview.removeAttribute('src');
+
+  try {
+    const url = await resolveImageUrl(entry, normalizedIndex);
+    if (requestId !== state.previewRequest || state.previewDate !== entry.date) return;
+    let loaded = false;
+    const handleLoaded = () => {
+      if (loaded || requestId !== state.previewRequest) return;
+      loaded = true;
+      resetImageZoom();
+    };
+    elements.imagePreview.onload = handleLoaded;
+    elements.imagePreview.onerror = () => {
+      if (requestId === state.previewRequest) showSnackbar('图片无法显示');
+    };
+    elements.imagePreview.src = url;
+    if (elements.imagePreview.complete && elements.imagePreview.naturalWidth) requestAnimationFrame(handleLoaded);
+  } catch (error) {
+    if (requestId === state.previewRequest) showSnackbar(`图片读取失败：${error.message}`);
+  }
+}
+
+async function openImagePreview(date, index) {
+  const entry = entryForDate(date);
+  if (!entry?.images?.length) return;
+  state.previewDate = date;
+  if (!elements.imageDialog.open) elements.imageDialog.showModal();
+  await showPreviewImage(index);
+}
+
+function switchPreviewImage(direction) {
+  if (!state.previewDate || (currentPreviewEntry()?.images?.length || 0) < 2) return;
+  void showPreviewImage(state.previewIndex + direction);
+}
+
+async function loadDirectory() {
+  setSaveStatus('saving', '读取中');
+  try {
+    const data = await dataSource.listEntries();
+    state.directorySelected = true;
+    state.directoryPath = data.path;
+    state.entries = data.entries.map(normalizeEntry).sort((a, b) => b.date.localeCompare(a.date));
+    rebuildEntryIndex();
+    state.visibleEntries = state.entries;
+    state.measuredMonthHeights.clear();
+    contentRequests.clear();
+    imageCache.clear();
+    state.query = '';
+    elements.searchInput.value = '';
+    showSelectedState();
+    renderQuickNavigator();
+    renderTimeline();
+    setSaveStatus('saved', '已同步');
+  } catch (error) {
+    setSaveStatus('error', '读取失败');
+    showSnackbar(error.message);
+  }
+}
+
+async function chooseDirectory() {
+  try {
+    await flushSave();
+    const result = await dataSource.chooseDirectory();
+    if (result.canceled) return;
+    state.directoryPath = result.path;
+    await loadDirectory();
+    closeSidebar();
+  } catch (error) {
+    showSnackbar(error.message);
+  }
+}
+
+async function startEditing(date) {
+  if (state.editingDate === date) return;
+  try {
+    await flushSave();
+  } catch {
+    return;
+  }
+  const entry = await loadEntryContent(date, { priority: true });
+  if (!entry) return;
+  state.query = '';
+  elements.searchInput.value = '';
+  state.editingDate = date;
+  state.draft = {
+    date,
+    fields: { ...entry.fields },
+    body: entry.body
+  };
+  state.dirty = false;
+  renderTimeline({ preserveScroll: true });
+  const element = elements.timelineView.querySelector(`.timeline-entry[data-date="${date}"]`);
+  element?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  element?.querySelector('.bubble-editor')?.focus();
+}
+
+function markDirty() {
+  if (!state.draft) return;
+  state.dirty = true;
+  setSaveStatus('saving', '等待保存');
+  clearTimeout(state.saveTimer);
+  state.saveTimer = setTimeout(() => void flushSave(), SAVE_DELAY);
+}
+
+async function flushSave() {
+  clearTimeout(state.saveTimer);
+  state.saveTimer = null;
+  if (!state.dirty || !state.draft) return state.saveChain;
+  const date = state.draft.date;
+  const content = serializeDraft(state.draft);
+  state.dirty = false;
+  setSaveStatus('saving', '保存中');
+
+  state.saveChain = state.saveChain
+    .catch(() => undefined)
+    .then(async () => {
+      try {
+        await dataSource.writeEntry(date, content);
+        const parsed = parseEntry(date, content);
+        const entry = entryForDate(date);
+        if (entry) Object.assign(entry, parsed);
+        if (!state.dirty) setSaveStatus('saved', '已保存');
+      } catch (error) {
+        state.dirty = true;
+        setSaveStatus('error', '保存失败');
+        showSnackbar(error.message);
+        throw error;
+      }
+    });
+  return state.saveChain;
+}
+
+async function finishEditing() {
+  try {
+    await flushSave();
+    state.editingDate = null;
+    state.draft = null;
+    renderTimeline({ preserveScroll: true });
+  } catch {
+    showSnackbar('日记尚未保存，请重试');
+  }
+}
+
+async function createEntry(date) {
+  const existing = entryForDate(date);
+  if (existing) {
+    showSnackbar('这一天已有日记');
+    await startEditing(date);
+    return;
+  }
+  try {
+    await flushSave();
+    state.query = '';
+    elements.searchInput.value = '';
+    const template = createTemplate();
+    await dataSource.writeEntry(date, template);
+    const entry = parseEntry(date, template);
+    state.entries.push(entry);
+    state.entries.sort((a, b) => b.date.localeCompare(a.date));
+    rebuildEntryIndex();
+    state.visibleEntries = state.entries;
+    renderQuickNavigator();
+    renderTimeline({ targetMonth: date.slice(0, 7) });
+    await startEditing(date);
+    showSnackbar('新日记已创建');
+  } catch (error) {
+    showSnackbar(error.message);
+  }
+}
+
+function requestDeleteEntry(date) {
+  const entry = entryForDate(date);
+  if (!entry) return;
+  state.pendingDeleteDate = date;
+  elements.deleteDateText.textContent = dateFormatters.full.format(dateFromKey(date));
+  elements.deleteDialog.showModal();
+}
+
+async function confirmDeleteEntry() {
+  const date = state.pendingDeleteDate;
+  if (!date || state.deleting) return;
+  state.deleting = true;
+  const submitButton = elements.deleteForm.querySelector('[type="submit"]');
+  submitButton.disabled = true;
+  try {
+    await flushSave();
+    await dataSource.deleteEntry(date);
+    state.entries = state.entries.filter((entry) => entry.date !== date);
+    rebuildEntryIndex();
+    state.visibleEntries = state.entries;
+    state.query = '';
+    elements.searchInput.value = '';
+    if (state.editingDate === date) {
+      state.editingDate = null;
+      state.draft = null;
+      state.dirty = false;
+    }
+    for (const key of imageCache.keys()) {
+      if (key.startsWith(`${date}\u0000`)) imageCache.delete(key);
+    }
+    state.pendingDeleteDate = null;
+    elements.deleteDialog.close();
+    renderQuickNavigator();
+    renderTimeline({ preserveScroll: true });
+    showSnackbar(desktop ? '日记已移入系统回收站' : '日记已移入 .diary-trash 恢复目录');
+  } catch (error) {
+    showSnackbar(`删除失败：${error.message}`);
+  } finally {
+    state.deleting = false;
+    submitButton.disabled = false;
+  }
+}
+
+function openDateDialog() {
+  elements.dateInput.value = todayKey();
+  elements.dateDialog.showModal();
+}
+
+let searchTimer;
+function scheduleSearch() {
+  clearTimeout(searchTimer);
+  const query = elements.searchInput.value.trim();
+  const requestId = ++state.searchRequest;
+  state.query = query;
+  if (!query) {
+    state.visibleEntries = state.entries;
+    renderTimeline();
+    return;
+  }
+  searchTimer = setTimeout(async () => {
+    try {
+      if (state.entries.every((entry) => entry.content !== undefined)) {
+        const needle = query.toLocaleLowerCase('zh-CN');
+        state.visibleEntries = state.entries.filter((entry) => (
+          `${entry.date}\n${entry.content}`.toLocaleLowerCase('zh-CN').includes(needle)
+        ));
+      } else {
+        const results = await dataSource.searchEntries(query);
+        if (requestId !== state.searchRequest) return;
+        const dates = new Set(results.map((item) => typeof item === 'string' ? item : item.date));
+        state.visibleEntries = state.entries.filter((entry) => dates.has(entry.date));
+      }
+      if (requestId !== state.searchRequest) return;
+      renderSearchResults();
+    } catch (error) {
+      showSnackbar(`搜索失败：${error.message}`);
+    }
+  }, 180);
+}
+
+function renderSearchResults() {
+  renderTimeline();
+}
+
+function handleTimelineInput(event) {
+  if (!state.draft) return;
+  if (event.target.matches('[data-role="editor"]')) state.draft.body = event.target.value;
+  const field = event.target.dataset.field;
+  if (field && Object.hasOwn(state.draft.fields, field)) state.draft.fields[field] = event.target.value;
+  markDirty();
+}
+
+function resetSearchForJump() {
+  if (!state.query) return false;
+  clearTimeout(searchTimer);
+  state.searchRequest += 1;
+  state.query = '';
+  elements.searchInput.value = '';
+  state.visibleEntries = state.entries;
+  return true;
+}
+
+function jumpToTimelineMonth(month) {
+  const searchWasReset = resetSearchForJump();
+  if (searchWasReset) {
+    renderTimeline({ targetMonth: month });
+    return;
+  }
+  const index = state.timelineGroups.findIndex((group) => group.key === month);
+  if (index < 0) return;
+  captureRenderedMonthHeights();
+  refreshMonthOffsets();
+  renderVirtualWindow(index, {
+    scrollTop: state.monthOffsets[index],
+    jumpMonth: month,
+    force: true
+  });
+}
+
+function bindEvents() {
+  elements.welcomeChooseButton.addEventListener('click', () => void chooseDirectory());
+  elements.settingsChooseFolderButton.addEventListener('click', () => void chooseDirectory());
+  elements.settingsOpenFolderButton.addEventListener('click', async () => {
+    try {
+      await dataSource.openDirectory();
+    } catch (error) {
+      showSnackbar(error.message);
+    }
+  });
+  elements.settingsButton.addEventListener('click', openSettings);
+  elements.sidebarSettingsButton.addEventListener('click', () => {
+    closeSidebar();
+    openSettings();
+  });
+  elements.closeSettingsButton.addEventListener('click', () => elements.settingsDialog.close());
+  elements.navigatorButton.addEventListener('click', () => void setNavigatorVisibility(!state.showNavigator));
+  elements.closeNavigatorButton.addEventListener('click', () => void setNavigatorVisibility(false));
+  elements.navigatorToggle.addEventListener('change', () => void setNavigatorVisibility(elements.navigatorToggle.checked));
+  elements.zoomInput.addEventListener('input', () => scheduleZoom(elements.zoomInput.value));
+  elements.zoomOutButton.addEventListener('click', () => scheduleZoom(state.zoom - 5));
+  elements.zoomInButton.addEventListener('click', () => scheduleZoom(state.zoom + 5));
+  elements.newButton.addEventListener('click', openDateDialog);
+  elements.cancelDateButton.addEventListener('click', () => elements.dateDialog.close());
+  elements.dateForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const date = elements.dateInput.value;
+    if (!date) return;
+    elements.dateDialog.close();
+    void createEntry(date);
+  });
+  elements.searchInput.addEventListener('input', scheduleSearch);
+  elements.yearJumpButton.addEventListener('click', () => elements.yearDialog.showModal());
+  elements.closeYearButton.addEventListener('click', () => elements.yearDialog.close());
+  elements.yearDialogList.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-jump-year]');
+    if (!button) return;
+    const year = button.dataset.jumpYear;
+    const targetMonth = state.entries.find((entry) => entry.date.startsWith(`${year}-`))?.date.slice(0, 7);
+    if (targetMonth) jumpToTimelineMonth(targetMonth);
+    elements.yearDialog.close();
+    closeSidebar();
+  });
+  elements.quickNavList.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-jump]');
+    if (!button) return;
+    const month = button.dataset.jump;
+    jumpToTimelineMonth(month);
+    elements.quickNavList.querySelectorAll('.quick-month').forEach((item) => item.classList.toggle('active', item.dataset.jump === month));
+  });
+  elements.timelineView.addEventListener('scroll', handleVirtualTimelineScroll, { passive: true });
+  elements.timelineView.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-action]');
+    if (!button) return;
+    if (button.dataset.action === 'edit') void startEditing(button.dataset.date);
+    if (button.dataset.action === 'done') void finishEditing();
+    if (button.dataset.action === 'image') void openImagePreview(button.dataset.date, Number(button.dataset.imageIndex));
+    if (button.dataset.action === 'delete') requestDeleteEntry(button.dataset.date);
+  });
+  elements.cancelDeleteButton.addEventListener('click', () => {
+    state.pendingDeleteDate = null;
+    elements.deleteDialog.close();
+  });
+  elements.deleteForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void confirmDeleteEntry();
+  });
+  elements.deleteDialog.addEventListener('close', () => {
+    if (!elements.deleteDialog.open) state.pendingDeleteDate = null;
+  });
+  elements.previousImageButton.addEventListener('click', () => switchPreviewImage(-1));
+  elements.nextImageButton.addEventListener('click', () => switchPreviewImage(1));
+  elements.resetImageZoomButton.addEventListener('click', resetImageZoom);
+  elements.closeImageButton.addEventListener('click', () => elements.imageDialog.close());
+  elements.imageStage.addEventListener('wheel', (event) => {
+    if (!state.previewDate) return;
+    event.preventDefault();
+    const delta = event.deltaY * (event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1);
+    setImageZoom(state.previewZoom * Math.exp(-delta * 0.0015), event);
+  }, { passive: false });
+  elements.imageDialog.addEventListener('close', () => {
+    state.previewRequest += 1;
+    state.previewDate = null;
+    state.previewIndex = 0;
+    state.previewZoom = 1;
+    elements.imagePreview.onload = null;
+    elements.imagePreview.onerror = null;
+    elements.imagePreview.removeAttribute('src');
+    elements.imagePreview.removeAttribute('style');
+    elements.imageCanvas.removeAttribute('style');
+    elements.imageCounter.textContent = '1 / 1';
+    elements.imageZoomText.textContent = '100%';
+  });
+  elements.timelineView.addEventListener('input', handleTimelineInput);
+  elements.menuButton.addEventListener('click', openSidebar);
+  elements.closeSidebarButton.addEventListener('click', closeSidebar);
+  elements.scrim.addEventListener('click', closeSidebar);
+
+  document.addEventListener('keydown', (event) => {
+    if (elements.imageDialog.open && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault();
+      switchPreviewImage(event.key === 'ArrowLeft' ? -1 : 1);
+      return;
+    }
+    const command = event.ctrlKey || event.metaKey;
+    if (command && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      openSidebar();
+      elements.searchInput.focus();
+    }
+    if (command && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      void flushSave();
+    }
+    if (event.key === 'Escape') closeSidebar();
+  });
+
+  window.addEventListener('beforeunload', (event) => {
+    if (!state.dirty) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+  window.addEventListener('resize', () => {
+    if (elements.imageDialog.open) layoutImagePreview();
+    clearTimeout(timelineResizeTimer);
+    timelineResizeTimer = setTimeout(() => {
+      if (!state.timelineGroups.length) return;
+      state.measuredMonthHeights.clear();
+      renderTimeline({ preserveScroll: true });
+    }, 120);
+  });
+}
+
+async function initialize() {
+  bindEvents();
+  setSaveStatus('', '就绪');
+  try {
+    const config = await dataSource.getConfig();
+    state.zoom = Number(config.zoom) || 110;
+    state.showNavigator = config.showNavigator === true;
+    state.directoryPath = config.directoryPath || '';
+    updateZoomDisplay(state.zoom);
+    applyNavigatorVisibility();
+    const status = await dataSource.status();
+    if (status.selected) {
+      state.directoryPath = status.path;
+      await loadDirectory();
+    } else {
+      showWelcomeState();
+    }
+  } catch (error) {
+    showWelcomeState();
+    showSnackbar(error.message);
+  }
+}
+
+void initialize();
