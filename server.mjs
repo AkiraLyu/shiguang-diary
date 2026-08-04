@@ -177,6 +177,14 @@ function summarizeEntry(date, content) {
   return { date, ...fields, excerpt };
 }
 
+function extractDiaryImages(content) {
+  const pattern = /!\[([^\]]*)\]\((?:<([^>]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\)/g;
+  return [...String(content || '').matchAll(pattern)].map((match) => ({
+    alt: match[1] || '日记图片',
+    source: match[2] || match[3]
+  }));
+}
+
 async function listEntrySummaries() {
   const entries = await listEntries();
   return Promise.all(entries.map(async (date) => {
@@ -202,6 +210,20 @@ async function mapWithConcurrency(items, limit, mapper) {
   const workerCount = Math.min(items.length, Math.max(1, limit));
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
   return results;
+}
+
+async function listImageEntries() {
+  const dates = await listEntries();
+  const entries = await mapWithConcurrency(dates, 12, async (date) => {
+    try {
+      const images = extractDiaryImages(await readFile(entryPath(date), 'utf8'));
+      return images.length ? { date, images } : null;
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+  });
+  return entries.filter(Boolean);
 }
 
 async function searchEntries(query) {
@@ -254,6 +276,11 @@ async function handleApi(request, response, url) {
 
   if (url.pathname === '/api/search' && request.method === 'GET') {
     sendJson(response, 200, { entries: await searchEntries(url.searchParams.get('q') || '') });
+    return true;
+  }
+
+  if (url.pathname === '/api/gallery' && request.method === 'GET') {
+    sendJson(response, 200, { entries: await listImageEntries() });
     return true;
   }
 

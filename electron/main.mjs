@@ -186,6 +186,14 @@ function parseEntry(date, content) {
   return { date, content: normalized, fields, excerpt };
 }
 
+function extractDiaryImages(content) {
+  const pattern = /!\[([^\]]*)\]\((?:<([^>]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\)/g;
+  return [...String(content || '').matchAll(pattern)].map((match) => ({
+    alt: match[1] || '日记图片',
+    source: match[2] || match[3]
+  }));
+}
+
 async function listDates() {
   const root = requireRoot();
   await mkdir(root, { recursive: true });
@@ -211,6 +219,20 @@ async function listEntries() {
     if (!available.has(date)) deleteCachedSearchText(date);
   }
   return dates.map((date) => ({ date }));
+}
+
+async function listImageEntries() {
+  const dates = await listDates();
+  const entries = await mapWithConcurrency(dates, 12, async (date) => {
+    try {
+      const images = extractDiaryImages(await readFile(entryPath(date), 'utf8'));
+      return images.length ? { date, images } : null;
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+  });
+  return entries.filter(Boolean);
 }
 
 async function mapWithConcurrency(items, limit, mapper) {
@@ -323,6 +345,8 @@ ipcMain.handle('diary:update-config', async (event, patch) => {
 });
 
 ipcMain.handle('diary:list', async () => ({ path: requireRoot(), entries: await listEntries() }));
+
+ipcMain.handle('diary:list-images', async () => listImageEntries());
 
 ipcMain.handle('diary:read', async (_event, date) => {
   const content = await readFile(entryPath(date), 'utf8');

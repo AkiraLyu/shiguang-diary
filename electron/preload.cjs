@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('diaryAPI', {
   getConfig: () => ipcRenderer.invoke('diary:get-config'),
   updateConfig: (patch) => ipcRenderer.invoke('diary:update-config', patch),
   listEntries: () => ipcRenderer.invoke('diary:list'),
+  listImages: () => ipcRenderer.invoke('diary:list-images'),
   readEntry: (date) => ipcRenderer.invoke('diary:read', date),
   readImage: (date, source) => ipcRenderer.invoke('diary:read-image', date, source),
   writeEntry: (date, content) => ipcRenderer.invoke('diary:write', date, content),

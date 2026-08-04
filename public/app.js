@@ -4,6 +4,7 @@ import {
   groupEntriesByMonth,
   virtualRange
 } from './timeline-model.js';
+import { markdownContinuationEdit, prefixMarkdownLines } from './markdown-editor.js';
 
 const SAVE_DELAY = 600;
 const VIRTUAL_MONTH_WINDOW = 5;
@@ -25,9 +26,16 @@ const state = {
   virtualScrollFrame: 0,
   suppressVirtualScroll: false,
   query: '',
+  activeView: 'diary',
+  viewRequest: 0,
+  galleryIndexLoaded: false,
+  galleryLoadPromise: null,
+  galleryRequest: 0,
   zoom: 110,
   showNavigator: false,
   editingDate: null,
+  composeDate: null,
+  finishingCompose: false,
   draft: null,
   pendingDeleteDate: null,
   deleting: false,
@@ -49,8 +57,10 @@ const elements = {
   welcomeChooseButton: document.querySelector('#welcomeChooseButton'),
   newButton: document.querySelector('#newButton'),
   searchInput: document.querySelector('#searchInput'),
+  viewTitle: document.querySelector('#viewTitle'),
   entryCount: document.querySelector('#entryCount'),
   yearJumpButton: document.querySelector('#yearJumpButton'),
+  galleryButton: document.querySelector('#galleryButton'),
   yearDialog: document.querySelector('#yearDialog'),
   yearDialogList: document.querySelector('#yearDialogList'),
   closeYearButton: document.querySelector('#closeYearButton'),
@@ -58,10 +68,21 @@ const elements = {
   welcomeView: document.querySelector('#welcomeView'),
   timelineView: document.querySelector('#timelineView'),
   noResultsView: document.querySelector('#noResultsView'),
+  noResultsTitle: document.querySelector('#noResultsTitle'),
+  noResultsText: document.querySelector('#noResultsText'),
   dateDialog: document.querySelector('#dateDialog'),
   dateForm: document.querySelector('#dateForm'),
   dateInput: document.querySelector('#dateInput'),
   cancelDateButton: document.querySelector('#cancelDateButton'),
+  composeDialog: document.querySelector('#composeDialog'),
+  composeForm: document.querySelector('#composeForm'),
+  composeDateText: document.querySelector('#composeDateText'),
+  composeWeatherInput: document.querySelector('#composeWeatherInput'),
+  composeLocationInput: document.querySelector('#composeLocationInput'),
+  composeEditor: document.querySelector('#composeEditor'),
+  composeToolbar: document.querySelector('#composeToolbar'),
+  composeSaveStatus: document.querySelector('#composeSaveStatus'),
+  closeComposeButton: document.querySelector('#closeComposeButton'),
   appShell: document.querySelector('.app-shell'),
   navigatorButton: document.querySelector('#navigatorButton'),
   closeNavigatorButton: document.querySelector('#closeNavigatorButton'),
@@ -221,6 +242,9 @@ const dataSource = desktop ? {
   async listEntries() {
     return desktop.listEntries();
   },
+  async listImages() {
+    return desktop.listImages();
+  },
   async readEntry(date) {
     return desktop.readEntry(date);
   },
@@ -256,6 +280,10 @@ const dataSource = desktop ? {
   async listEntries() {
     const data = await fetchJson('/api/entries');
     return { path: 'Diary', entries: data.entries };
+  },
+  async listImages() {
+    const data = await fetchJson('/api/gallery');
+    return data.entries;
   },
   async readEntry(date) {
     const data = await fetchJson(`/api/entries/${date}`);
@@ -294,12 +322,36 @@ function showSnackbar(message) {
 function setSaveStatus(status, text) {
   elements.saveStatus.className = `save-status ${status}`;
   elements.saveStatus.querySelector('b').textContent = text;
+  elements.composeSaveStatus.textContent = text;
+  elements.composeSaveStatus.parentElement.className = status;
+}
+
+function entriesForActiveView() {
+  return state.activeView === 'gallery'
+    ? state.entries.filter((entry) => entry.images?.length)
+    : state.entries;
+}
+
+function updateViewChrome() {
+  const galleryActive = state.activeView === 'gallery';
+  elements.viewTitle.textContent = galleryActive ? '图库' : '时光轴';
+  elements.galleryButton.setAttribute('aria-pressed', String(galleryActive));
+  elements.galleryButton.title = galleryActive ? '返回时光轴' : '打开图库';
+  elements.searchInput.placeholder = galleryActive ? '搜索图片' : '搜索日记';
+  elements.timelineView.setAttribute('aria-label', galleryActive ? '图片时间轴' : '日记时间轴');
+  elements.noResultsTitle.textContent = galleryActive
+    ? (state.query ? '没有找到图片' : '图库中还没有图片')
+    : '没有找到日记';
+  elements.noResultsText.textContent = galleryActive
+    ? (state.query ? '换一个关键词，或清除搜索内容。' : '在日记中添加 Markdown 图片后，它们会按日期显示在这里。')
+    : '换一个关键词，或创建一篇新的记录。';
 }
 
 function showSelectedState() {
   elements.newButton.disabled = false;
   elements.searchInput.disabled = false;
-  elements.yearJumpButton.disabled = state.entries.length === 0;
+  elements.galleryButton.disabled = false;
+  elements.yearJumpButton.disabled = entriesForActiveView().length === 0;
   elements.settingsDirectoryPath.textContent = state.directoryPath;
   elements.settingsDirectoryPath.title = state.directoryPath;
   elements.settingsOpenFolderButton.disabled = !desktop;
@@ -308,12 +360,15 @@ function showSelectedState() {
 
 function showWelcomeState() {
   state.directorySelected = false;
+  state.activeView = 'diary';
+  updateViewChrome();
   elements.welcomeView.classList.remove('hidden');
   elements.timelineView.classList.add('hidden');
   elements.noResultsView.classList.add('hidden');
   elements.newButton.disabled = true;
   elements.searchInput.disabled = true;
   elements.yearJumpButton.disabled = true;
+  elements.galleryButton.disabled = true;
   elements.settingsDirectoryPath.textContent = '尚未选择';
   elements.settingsOpenFolderButton.disabled = true;
 }
@@ -566,13 +621,17 @@ function editorHtml(entry) {
     <div class="editor-footer"><small>内容会自动保存</small><button type="button" data-action="done" data-date="${entry.date}">完成</button></div>`;
 }
 
+function imageThumbnailHtml(entry, image, index, className = 'bubble-thumbnail', showOverflow = true) {
+  return `
+    <button class="${className}" type="button" data-action="image" data-date="${entry.date}" data-image-index="${index}" aria-label="查看图片：${escapeHtml(image.alt)}">
+      <span class="thumbnail-placeholder">载入图片</span>
+      ${showOverflow && index === 2 && entry.images.length > 3 ? `<span class="image-more">+${entry.images.length - 3}</span>` : ''}
+    </button>`;
+}
+
 function galleryHtml(entry) {
   if (!entry.images?.length) return '';
-  const items = entry.images.slice(0, 3).map((image, index) => `
-    <button class="bubble-thumbnail" type="button" data-action="image" data-date="${entry.date}" data-image-index="${index}" aria-label="查看图片：${escapeHtml(image.alt)}">
-      <span class="thumbnail-placeholder">载入图片</span>
-      ${index === 2 && entry.images.length > 3 ? `<span class="image-more">+${entry.images.length - 3}</span>` : ''}
-    </button>`).join('');
+  const items = entry.images.slice(0, 3).map((image, index) => imageThumbnailHtml(entry, image, index)).join('');
   return `<div class="bubble-images" data-gallery-date="${entry.date}">${items}</div>`;
 }
 
@@ -602,16 +661,22 @@ function viewerHtml(entry) {
 }
 
 function renderQuickNavigator() {
-  elements.entryCount.textContent = `${state.entries.length} 篇`;
-  elements.yearJumpButton.disabled = state.entries.length === 0;
+  const entries = entriesForActiveView();
+  const galleryActive = state.activeView === 'gallery';
+  const imageCount = galleryActive
+    ? entries.reduce((total, entry) => total + entry.images.length, 0)
+    : 0;
+  elements.entryCount.textContent = galleryActive ? `${imageCount} 张` : `${entries.length} 篇`;
+  elements.yearJumpButton.disabled = entries.length === 0;
   elements.yearDialogList.replaceChildren();
   elements.quickNavList.replaceChildren();
   const groups = new Map();
-  for (const entry of state.entries) {
+  for (const entry of entries) {
     const year = entry.date.slice(0, 4);
     const month = entry.date.slice(0, 7);
+    const weight = galleryActive ? entry.images.length : 1;
     if (!groups.has(year)) groups.set(year, new Map());
-    groups.get(year).set(month, (groups.get(year).get(month) || 0) + 1);
+    groups.get(year).set(month, (groups.get(year).get(month) || 0) + weight);
   }
   const fragment = document.createDocumentFragment();
   const yearFragment = document.createDocumentFragment();
@@ -642,10 +707,29 @@ function renderQuickNavigator() {
 }
 
 function prepareVisibleEntries() {
-  if (!state.query) state.visibleEntries = state.entries;
+  if (!state.query) state.visibleEntries = entriesForActiveView();
+}
+
+function galleryArticleHtml(entry) {
+  const date = dateFromKey(entry.date);
+  const thumbnails = entry.images
+    .map((image, index) => imageThumbnailHtml(entry, image, index, 'gallery-thumbnail', false))
+    .join('');
+  return `<article class="timeline-entry gallery-entry" data-date="${entry.date}">
+    <time class="timeline-date" datetime="${entry.date}" title="${dateFormatters.full.format(date)}">
+      <strong>${String(date.getDate()).padStart(2, '0')}</strong>
+      <span>${dateFormatters.month.format(date)}</span>
+    </time>
+    <span class="timeline-dot" aria-hidden="true"></span>
+    <div class="gallery-day">
+      <div class="gallery-day-header"><strong>${dateFormatters.weekday.format(date)}</strong><span>${entry.images.length} 张</span></div>
+      <div class="gallery-images" data-gallery-date="${entry.date}">${thumbnails}</div>
+    </div>
+  </article>`;
 }
 
 function timelineArticleHtml(entry) {
+  if (state.activeView === 'gallery') return galleryArticleHtml(entry);
   const date = dateFromKey(entry.date);
   return `<article class="timeline-entry" data-date="${entry.date}">
     <time class="timeline-date" datetime="${entry.date}" title="${dateFormatters.full.format(date)}">
@@ -769,6 +853,7 @@ function renderVirtualWindow(centerIndex, { scrollTop = elements.timelineView.sc
 }
 
 function renderTimeline({ preserveScroll = false, targetMonth = null } = {}) {
+  updateViewChrome();
   const previousScrollTop = preserveScroll ? elements.timelineView.scrollTop : 0;
   const previousGroup = state.timelineGroups.length
     ? state.timelineGroups[Math.min(state.timelineGroups.length - 1, Math.floor((state.virtualStart + state.virtualEnd) / 2))]
@@ -787,7 +872,7 @@ function renderTimeline({ preserveScroll = false, targetMonth = null } = {}) {
 
   elements.noResultsView.classList.add('hidden');
   elements.timelineView.classList.remove('hidden');
-  const layoutKey = `${state.query}\u0000${state.visibleEntries.length}\u0000${state.visibleEntries[0].date}\u0000${state.visibleEntries.at(-1).date}`;
+  const layoutKey = `${state.activeView}\u0000${state.query}\u0000${state.visibleEntries.length}\u0000${state.visibleEntries[0].date}\u0000${state.visibleEntries.at(-1).date}`;
   if (state.timelineLayoutKey !== layoutKey) {
     state.timelineLayoutKey = layoutKey;
     state.measuredMonthHeights.clear();
@@ -862,6 +947,7 @@ function enqueueContentLoad(task, priority = false) {
 
 function observeUnloadedEntries() {
   contentObserver?.disconnect();
+  if (state.activeView === 'gallery') return;
   const unloadedElements = [...elements.timelineView.querySelectorAll('.timeline-entry')].filter((element) => (
     entryForDate(element.dataset.date)?.content === undefined
   ));
@@ -891,8 +977,11 @@ async function loadEntryContent(date, { priority = false } = {}) {
         Object.assign(entry, loaded);
         const element = elements.timelineView.querySelector(`.timeline-entry[data-date="${date}"]`);
         if (element && state.editingDate !== date) {
-          element.querySelector('.bubble').innerHTML = viewerHtml(entry);
-          observeGalleries();
+          const bubble = element.querySelector('.bubble');
+          if (bubble) {
+            bubble.innerHTML = viewerHtml(entry);
+            observeGalleries();
+          }
         }
         return entry;
       } catch (error) {
@@ -935,33 +1024,38 @@ function waitForImageWorkSlot() {
   });
 }
 
+async function hydrateThumbnail(entry, button) {
+  const index = Number(button.dataset.imageIndex);
+  try {
+    const url = await resolveImageUrl(entry, index);
+    const image = document.createElement('img');
+    image.alt = entry.images[index].alt;
+    image.loading = 'lazy';
+    image.decoding = 'async';
+    image.fetchPriority = 'low';
+    image.src = url;
+    await Promise.race([
+      image.decode().catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, 200))
+    ]);
+    if (!button.isConnected) return;
+    button.querySelector('.thumbnail-placeholder')?.replaceWith(image);
+  } catch {
+    const placeholder = button.querySelector('.thumbnail-placeholder');
+    if (placeholder) placeholder.textContent = '无法读取';
+  }
+}
+
 async function hydrateGallery(gallery) {
   if (gallery.dataset.loaded === 'true') return;
   gallery.dataset.loaded = 'true';
   const entry = entryForDate(gallery.dataset.galleryDate);
   if (!entry) return;
-  for (const button of gallery.querySelectorAll('.bubble-thumbnail')) {
+  const buttons = [...gallery.querySelectorAll('.bubble-thumbnail, .gallery-thumbnail')];
+  for (let start = 0; start < buttons.length; start += 6) {
     await waitForImageWorkSlot();
     if (!gallery.isConnected) return;
-    const index = Number(button.dataset.imageIndex);
-    try {
-      const url = await resolveImageUrl(entry, index);
-      const image = document.createElement('img');
-      image.alt = entry.images[index].alt;
-      image.loading = 'lazy';
-      image.decoding = 'async';
-      image.fetchPriority = 'low';
-      image.src = url;
-      await Promise.race([
-        image.decode().catch(() => undefined),
-        new Promise((resolve) => setTimeout(resolve, 200))
-      ]);
-      if (!button.isConnected) return;
-      button.querySelector('.thumbnail-placeholder')?.replaceWith(image);
-    } catch {
-      const placeholder = button.querySelector('.thumbnail-placeholder');
-      if (placeholder) placeholder.textContent = '无法读取';
-    }
+    await Promise.all(buttons.slice(start, start + 6).map((button) => hydrateThumbnail(entry, button)));
   }
 }
 
@@ -974,7 +1068,9 @@ function observeGalleries() {
       void hydrateGallery(observation.target);
     }
   }, { root: elements.timelineView, rootMargin: '420px' });
-  elements.timelineView.querySelectorAll('.bubble-images:not([data-loaded="true"])').forEach((gallery) => galleryObserver.observe(gallery));
+  elements.timelineView
+    .querySelectorAll('.bubble-images:not([data-loaded="true"]), .gallery-images:not([data-loaded="true"])')
+    .forEach((gallery) => galleryObserver.observe(gallery));
 }
 
 function currentPreviewEntry() {
@@ -1080,10 +1176,88 @@ function switchPreviewImage(direction) {
   void showPreviewImage(state.previewIndex + direction);
 }
 
+function renderGalleryLoading() {
+  elements.noResultsView.classList.add('hidden');
+  elements.timelineView.classList.remove('hidden');
+  elements.timelineView.replaceChildren();
+  const loading = document.createElement('div');
+  loading.className = 'gallery-loading';
+  loading.innerHTML = '<span></span><strong>正在整理图片</strong><small>首次打开时需要读取 Markdown 图片索引</small>';
+  elements.timelineView.append(loading);
+  elements.entryCount.textContent = '读取中';
+  elements.yearJumpButton.disabled = true;
+  elements.yearDialogList.replaceChildren();
+  elements.quickNavList.replaceChildren();
+}
+
+async function ensureGalleryIndex() {
+  if (state.galleryIndexLoaded) return;
+  if (state.galleryLoadPromise) return state.galleryLoadPromise;
+  const requestId = ++state.galleryRequest;
+  const request = (async () => {
+    const indexedEntries = await dataSource.listImages();
+    if (requestId !== state.galleryRequest) return;
+    for (const indexed of indexedEntries) {
+      const entry = entryForDate(indexed.date);
+      if (entry) entry.images = indexed.images;
+    }
+    state.galleryIndexLoaded = true;
+  })();
+  state.galleryLoadPromise = request;
+  try {
+    await request;
+  } finally {
+    if (state.galleryLoadPromise === request) state.galleryLoadPromise = null;
+  }
+}
+
+async function setActiveView(view) {
+  const target = view === 'gallery' ? 'gallery' : 'diary';
+  const requestId = ++state.viewRequest;
+  try {
+    await flushSave();
+  } catch {
+    return;
+  }
+  if (requestId !== state.viewRequest) return;
+  state.activeView = target;
+  state.editingDate = null;
+  state.draft = null;
+  state.query = '';
+  elements.searchInput.value = '';
+  state.timelineLayoutKey = '';
+  state.measuredMonthHeights.clear();
+  contentObserver?.disconnect();
+  galleryObserver?.disconnect();
+  updateViewChrome();
+  closeSidebar();
+
+  if (target === 'gallery') {
+    renderGalleryLoading();
+    setSaveStatus('saving', '整理图片');
+    try {
+      await ensureGalleryIndex();
+    } catch (error) {
+      if (requestId === state.viewRequest) showSnackbar(`图库读取失败：${error.message}`);
+    }
+    if (requestId !== state.viewRequest || state.activeView !== 'gallery') return;
+  }
+
+  state.visibleEntries = entriesForActiveView();
+  renderQuickNavigator();
+  renderTimeline();
+  setSaveStatus('saved', '已同步');
+}
+
 async function loadDirectory() {
   setSaveStatus('saving', '读取中');
   try {
     const data = await dataSource.listEntries();
+    state.galleryRequest += 1;
+    state.galleryLoadPromise = null;
+    state.galleryIndexLoaded = false;
+    state.viewRequest += 1;
+    state.activeView = 'diary';
     state.directorySelected = true;
     state.directoryPath = data.path;
     state.entries = data.entries.map(normalizeEntry).sort((a, b) => b.date.localeCompare(a.date));
@@ -1094,6 +1268,7 @@ async function loadDirectory() {
     imageCache.clear();
     state.query = '';
     elements.searchInput.value = '';
+    updateViewChrome();
     showSelectedState();
     renderQuickNavigator();
     renderTimeline();
@@ -1117,6 +1292,131 @@ async function chooseDirectory() {
   }
 }
 
+async function openComposeEditor(date) {
+  try {
+    await flushSave();
+  } catch {
+    return;
+  }
+  const entry = await loadEntryContent(date, { priority: true });
+  if (!entry) return;
+  state.query = '';
+  elements.searchInput.value = '';
+  state.editingDate = null;
+  state.composeDate = date;
+  state.draft = {
+    date,
+    fields: { ...entry.fields },
+    body: entry.body
+  };
+  state.dirty = false;
+  elements.composeDateText.textContent = dateFormatters.full.format(dateFromKey(date));
+  elements.composeWeatherInput.value = state.draft.fields.天气;
+  elements.composeLocationInput.value = state.draft.fields.地点;
+  elements.composeEditor.value = state.draft.body;
+  setSaveStatus('saved', '已保存');
+  if (!elements.composeDialog.open) elements.composeDialog.showModal();
+  requestAnimationFrame(() => elements.composeEditor.focus());
+}
+
+function handleComposeInput(event) {
+  if (!state.draft || state.draft.date !== state.composeDate) return;
+  if (event.target === elements.composeWeatherInput) state.draft.fields.天气 = event.target.value;
+  if (event.target === elements.composeLocationInput) state.draft.fields.地点 = event.target.value;
+  if (event.target === elements.composeEditor) state.draft.body = event.target.value;
+  markDirty();
+}
+
+function updateComposeBody() {
+  if (!state.draft || state.draft.date !== state.composeDate) return;
+  state.draft.body = elements.composeEditor.value;
+  markDirty();
+}
+
+function replaceComposeSelection(before, after, placeholder) {
+  const editor = elements.composeEditor;
+  const start = editor.selectionStart;
+  const end = editor.selectionEnd;
+  const selected = editor.value.slice(start, end);
+  const content = selected || placeholder;
+  editor.setRangeText(`${before}${content}${after}`, start, end, 'end');
+  editor.focus();
+  editor.setSelectionRange(start + before.length, start + before.length + content.length);
+  updateComposeBody();
+}
+
+function prefixComposeLines(prefixForIndex) {
+  const editor = elements.composeEditor;
+  const edit = prefixMarkdownLines(
+    editor.value,
+    editor.selectionStart,
+    editor.selectionEnd,
+    prefixForIndex
+  );
+  editor.setRangeText(edit.text, edit.start, edit.end, 'end');
+  editor.focus();
+  editor.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+  updateComposeBody();
+}
+
+function handleComposeEditorKeydown(event) {
+  if (
+    event.key !== 'Enter' ||
+    event.shiftKey ||
+    event.isComposing ||
+    elements.composeEditor.selectionStart !== elements.composeEditor.selectionEnd
+  ) return;
+  const editor = elements.composeEditor;
+  const edit = markdownContinuationEdit(editor.value, editor.selectionStart);
+  if (!edit) return;
+  event.preventDefault();
+  editor.setRangeText(edit.text, edit.start, edit.end, 'end');
+  editor.setSelectionRange(edit.cursor, edit.cursor);
+  updateComposeBody();
+}
+
+function applyMarkdownTool(action) {
+  if (!state.composeDate) return;
+  const wrappers = {
+    bold: ['**', '**', '粗体文字'],
+    italic: ['*', '*', '斜体文字'],
+    strike: ['~~', '~~', '删除线文字'],
+    code: ['`', '`', '代码'],
+    link: ['[', '](https://)', '链接文字'],
+    'code-block': ['```\n', '\n```', '代码'],
+    math: ['$', '$', '公式'],
+    image: ['![', '](./images/)', '图片说明']
+  };
+  if (wrappers[action]) {
+    replaceComposeSelection(...wrappers[action]);
+    return;
+  }
+  if (action === 'heading') prefixComposeLines(() => '## ');
+  if (action === 'bullet') prefixComposeLines(() => '- ');
+  if (action === 'numbered') prefixComposeLines((index) => `${index + 1}. `);
+  if (action === 'quote') prefixComposeLines(() => '> ');
+}
+
+async function finishComposeEditing() {
+  if (!state.composeDate || state.finishingCompose) return;
+  state.finishingCompose = true;
+  const controls = [...elements.composeForm.elements];
+  controls.forEach((control) => { control.disabled = true; });
+  try {
+    await flushSave();
+    state.composeDate = null;
+    state.draft = null;
+    elements.composeDialog.close();
+    renderQuickNavigator();
+    renderTimeline({ preserveScroll: true });
+  } catch {
+    showSnackbar('日记尚未保存，请重试');
+  } finally {
+    state.finishingCompose = false;
+    controls.forEach((control) => { control.disabled = false; });
+  }
+}
+
 async function startEditing(date) {
   if (state.editingDate === date) return;
   try {
@@ -1128,6 +1428,7 @@ async function startEditing(date) {
   if (!entry) return;
   state.query = '';
   elements.searchInput.value = '';
+  state.composeDate = null;
   state.editingDate = date;
   state.draft = {
     date,
@@ -1192,6 +1493,7 @@ async function createEntry(date) {
   const existing = entryForDate(date);
   if (existing) {
     showSnackbar('这一天已有日记');
+    if (state.activeView === 'gallery') await setActiveView('diary');
     await startEditing(date);
     return;
   }
@@ -1205,10 +1507,10 @@ async function createEntry(date) {
     state.entries.push(entry);
     state.entries.sort((a, b) => b.date.localeCompare(a.date));
     rebuildEntryIndex();
-    state.visibleEntries = state.entries;
+    state.visibleEntries = entriesForActiveView();
     renderQuickNavigator();
     renderTimeline({ targetMonth: date.slice(0, 7) });
-    await startEditing(date);
+    await openComposeEditor(date);
     showSnackbar('新日记已创建');
   } catch (error) {
     showSnackbar(error.message);
@@ -1234,7 +1536,7 @@ async function confirmDeleteEntry() {
     await dataSource.deleteEntry(date);
     state.entries = state.entries.filter((entry) => entry.date !== date);
     rebuildEntryIndex();
-    state.visibleEntries = state.entries;
+    state.visibleEntries = entriesForActiveView();
     state.query = '';
     elements.searchInput.value = '';
     if (state.editingDate === date) {
@@ -1270,8 +1572,21 @@ function scheduleSearch() {
   const requestId = ++state.searchRequest;
   state.query = query;
   if (!query) {
-    state.visibleEntries = state.entries;
+    state.visibleEntries = entriesForActiveView();
     renderTimeline();
+    return;
+  }
+  if (state.activeView === 'gallery') {
+    searchTimer = setTimeout(() => {
+      if (requestId !== state.searchRequest) return;
+      const needle = query.toLocaleLowerCase('zh-CN');
+      state.visibleEntries = entriesForActiveView().filter((entry) => (
+        entry.date.includes(needle) || entry.images.some((image) => (
+          `${image.alt}\n${image.source}`.toLocaleLowerCase('zh-CN').includes(needle)
+        ))
+      ));
+      renderSearchResults();
+    }, 100);
     return;
   }
   searchTimer = setTimeout(async () => {
@@ -1313,7 +1628,7 @@ function resetSearchForJump() {
   state.searchRequest += 1;
   state.query = '';
   elements.searchInput.value = '';
-  state.visibleEntries = state.entries;
+  state.visibleEntries = entriesForActiveView();
   return true;
 }
 
@@ -1365,14 +1680,32 @@ function bindEvents() {
     elements.dateDialog.close();
     void createEntry(date);
   });
+  elements.composeForm.addEventListener('input', handleComposeInput);
+  elements.composeEditor.addEventListener('keydown', handleComposeEditorKeydown);
+  elements.composeToolbar.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-markdown]');
+    if (button) applyMarkdownTool(button.dataset.markdown);
+  });
+  elements.composeForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void finishComposeEditing();
+  });
+  elements.closeComposeButton.addEventListener('click', () => void finishComposeEditing());
+  elements.composeDialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    void finishComposeEditing();
+  });
   elements.searchInput.addEventListener('input', scheduleSearch);
+  elements.galleryButton.addEventListener('click', () => {
+    void setActiveView(state.activeView === 'gallery' ? 'diary' : 'gallery');
+  });
   elements.yearJumpButton.addEventListener('click', () => elements.yearDialog.showModal());
   elements.closeYearButton.addEventListener('click', () => elements.yearDialog.close());
   elements.yearDialogList.addEventListener('click', (event) => {
     const button = event.target.closest('[data-jump-year]');
     if (!button) return;
     const year = button.dataset.jumpYear;
-    const targetMonth = state.entries.find((entry) => entry.date.startsWith(`${year}-`))?.date.slice(0, 7);
+    const targetMonth = entriesForActiveView().find((entry) => entry.date.startsWith(`${year}-`))?.date.slice(0, 7);
     if (targetMonth) jumpToTimelineMonth(targetMonth);
     elements.yearDialog.close();
     closeSidebar();
