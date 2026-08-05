@@ -16,7 +16,7 @@
     "test": "node --test && node --check public/app.js && node --check electron/main.mjs"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "build": {
     "appId": "dev.local.shiguang.diary",

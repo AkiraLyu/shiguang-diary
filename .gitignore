@@ -3,5 +3,6 @@ node_modules/
 dist/
 .electron-test/
 .diary-trash/
+.shiguang/
 build/visual-test*.png
 *.log

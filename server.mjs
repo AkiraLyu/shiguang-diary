@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { AnalysisService } from './electron/analysis-service.mjs';
 import { listTrashEntries, moveEntryToTrash, restoreTrashEntry } from './electron/trash-store.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -18,6 +19,15 @@ const SAFE_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp',
 const searchTextCache = new Map();
 let searchTextCacheSize = 0;
 let trashMutationChain = Promise.resolve();
+const analysisService = new AnalysisService(DIARY_ROOT);
+
+function updateAnalysisDate(date) {
+  void analysisService.indexDate(date).catch((error) => console.error('Failed to update analysis index:', error));
+}
+
+function deleteAnalysisDate(date) {
+  void analysisService.removeDate(date).catch((error) => console.error('Failed to update analysis index:', error));
+}
 
 function queueTrashMutation(task) {
   const result = trashMutationChain.catch(() => undefined).then(task);
@@ -256,6 +266,26 @@ async function searchEntries(query) {
 }
 
 async function handleApi(request, response, url) {
+  if (url.pathname === '/api/analysis' && request.method === 'GET') {
+    const options = {
+      startDate: url.searchParams.get('from') || '',
+      endDate: url.searchParams.get('to') || '',
+      termLimit: Number(url.searchParams.get('terms')) || 40
+    };
+    sendJson(response, 200, await analysisService.insights(options));
+    return true;
+  }
+
+  if (url.pathname === '/api/analysis/reindex' && request.method === 'POST') {
+    const options = {
+      startDate: url.searchParams.get('from') || '',
+      endDate: url.searchParams.get('to') || '',
+      termLimit: Number(url.searchParams.get('terms')) || 40
+    };
+    sendJson(response, 200, await analysisService.reindex(options));
+    return true;
+  }
+
   const imageMatch = /^\/api\/images\/(\d{4}-\d{2}-\d{2})$/.exec(url.pathname);
   if (imageMatch && request.method === 'GET') {
     const image = diaryImagePath(imageMatch[1], url.searchParams.get('src') || '');
@@ -308,6 +338,7 @@ async function handleApi(request, response, url) {
     const id = decodeURIComponent(restoreMatch[1]);
     try {
       const result = await queueTrashMutation(() => restoreTrashEntry(DIARY_ROOT, id));
+      updateAnalysisDate(result.date);
       sendJson(response, 200, result);
     } catch (error) {
       if (error.code === 'ENOENT') sendError(response, 404, '回收文件不存在');
@@ -343,6 +374,7 @@ async function handleApi(request, response, url) {
     await mkdir(dirname(filePath), { recursive: true });
     await writeFile(filePath, content, 'utf8');
     cacheSearchText(date, `${date}\n${content}`.toLocaleLowerCase('zh-CN'));
+    updateAnalysisDate(date);
     sendJson(response, 200, { date, saved: true });
     return true;
   }
@@ -351,6 +383,7 @@ async function handleApi(request, response, url) {
     try {
       const result = await queueTrashMutation(() => moveEntryToTrash(DIARY_ROOT, date));
       deleteCachedSearchText(date);
+      deleteAnalysisDate(date);
       sendJson(response, 200, result);
     } catch (error) {
       if (error.code === 'ENOENT') sendError(response, 404, '日记不存在');
@@ -412,6 +445,10 @@ export const server = createServer(async (request, response) => {
     if (!response.headersSent) sendError(response, error.status || 500, error.message || '服务器错误');
     else response.end();
   }
+});
+
+server.on('close', () => {
+  void analysisService.close();
 });
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

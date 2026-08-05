@@ -43,6 +43,11 @@ const state = {
   wanderPreparedDay: '',
   wanderAnimating: new Set(),
   wanderAnimationTokens: { random: 0, today: 0 },
+  analysis: null,
+  analysisLoading: false,
+  analysisProgress: null,
+  analysisStartDate: '',
+  analysisEndDate: '',
   trashEntries: [],
   restoringTrashId: null,
   viewRequest: 0,
@@ -83,6 +88,7 @@ const elements = {
   galleryButton: document.querySelector('#galleryButton'),
   calendarButton: document.querySelector('#calendarButton'),
   wanderButton: document.querySelector('#wanderButton'),
+  analysisButton: document.querySelector('#analysisButton'),
   trashButton: document.querySelector('#trashButton'),
   yearDialog: document.querySelector('#yearDialog'),
   yearDialogList: document.querySelector('#yearDialogList'),
@@ -92,6 +98,7 @@ const elements = {
   timelineView: document.querySelector('#timelineView'),
   calendarView: document.querySelector('#calendarView'),
   wanderView: document.querySelector('#wanderView'),
+  analysisView: document.querySelector('#analysisView'),
   trashView: document.querySelector('#trashView'),
   noResultsView: document.querySelector('#noResultsView'),
   noResultsTitle: document.querySelector('#noResultsTitle'),
@@ -280,6 +287,12 @@ const dataSource = desktop ? {
   async listTrash() {
     return desktop.listTrash();
   },
+  async getAnalysisInsights(options) {
+    return desktop.getAnalysisInsights(options);
+  },
+  async reindexAnalysis(options) {
+    return desktop.reindexAnalysis(options);
+  },
   async importImage(date) {
     return desktop.importImage(date);
   },
@@ -333,6 +346,20 @@ const dataSource = desktop ? {
   async listTrash() {
     const data = await fetchJson('/api/trash');
     return data.entries;
+  },
+  async getAnalysisInsights(options = {}) {
+    const query = new URLSearchParams();
+    if (options.startDate) query.set('from', options.startDate);
+    if (options.endDate) query.set('to', options.endDate);
+    if (options.termLimit) query.set('terms', String(options.termLimit));
+    return fetchJson(`/api/analysis?${query}`);
+  },
+  async reindexAnalysis(options = {}) {
+    const query = new URLSearchParams();
+    if (options.startDate) query.set('from', options.startDate);
+    if (options.endDate) query.set('to', options.endDate);
+    if (options.termLimit) query.set('terms', String(options.termLimit));
+    return fetchJson(`/api/analysis/reindex?${query}`, { method: 'POST' });
   },
   async importImage() {
     throw new Error('图片导入仅在桌面应用中可用');
@@ -391,22 +418,27 @@ function updateViewChrome() {
   const galleryActive = state.activeView === 'gallery';
   const calendarActive = state.activeView === 'calendar';
   const wanderActive = state.activeView === 'wander';
+  const analysisActive = state.activeView === 'analysis';
   const trashActive = state.activeView === 'trash';
-  elements.viewTitle.textContent = trashActive ? '回收' : wanderActive ? '漫步' : calendarActive ? '日历' : galleryActive ? '图库' : '时光轴';
+  elements.viewTitle.textContent = trashActive ? '回收' : analysisActive ? '洞察' : wanderActive ? '漫步' : calendarActive ? '日历' : galleryActive ? '图库' : '时光轴';
   elements.galleryButton.setAttribute('aria-pressed', String(galleryActive));
   elements.galleryButton.title = galleryActive ? '返回时光轴' : '打开图库';
   elements.calendarButton.setAttribute('aria-pressed', String(calendarActive));
   elements.calendarButton.title = calendarActive ? '返回时光轴' : '打开日历';
   elements.wanderButton.setAttribute('aria-pressed', String(wanderActive));
   elements.wanderButton.title = wanderActive ? '返回时光轴' : '打开漫步';
+  elements.analysisButton.setAttribute('aria-pressed', String(analysisActive));
+  elements.analysisButton.title = analysisActive ? '返回时光轴' : '打开洞察';
   elements.trashButton.setAttribute('aria-pressed', String(trashActive));
   elements.trashButton.title = trashActive ? '返回时光轴' : '打开回收';
   elements.searchInput.placeholder = trashActive
     ? '回收页面中不可搜索'
+    : analysisActive
+    ? '洞察页面中不可搜索'
     : wanderActive
     ? '漫步时光中不可搜索'
     : calendarActive ? '日历视图中不可搜索' : galleryActive ? '搜索图片' : '搜索日记';
-  elements.searchInput.disabled = !state.directorySelected || calendarActive || wanderActive || trashActive;
+  elements.searchInput.disabled = !state.directorySelected || calendarActive || wanderActive || analysisActive || trashActive;
   elements.timelineView.setAttribute('aria-label', galleryActive ? '图片时间轴' : '日记时间轴');
   elements.noResultsTitle.textContent = galleryActive
     ? (state.query ? '没有找到图片' : '图库中还没有图片')
@@ -421,6 +453,7 @@ function showSelectedState() {
   elements.galleryButton.disabled = false;
   elements.calendarButton.disabled = false;
   elements.wanderButton.disabled = false;
+  elements.analysisButton.disabled = false;
   elements.trashButton.disabled = false;
   elements.yearJumpButton.disabled = entriesForActiveView().length === 0;
   elements.settingsDirectoryPath.textContent = state.directoryPath;
@@ -439,6 +472,7 @@ function showWelcomeState() {
   elements.timelineView.classList.add('hidden');
   elements.calendarView.classList.add('hidden');
   elements.wanderView.classList.add('hidden');
+  elements.analysisView.classList.add('hidden');
   elements.trashView.classList.add('hidden');
   elements.noResultsView.classList.add('hidden');
   elements.newButton.disabled = true;
@@ -447,6 +481,7 @@ function showWelcomeState() {
   elements.galleryButton.disabled = true;
   elements.calendarButton.disabled = true;
   elements.wanderButton.disabled = true;
+  elements.analysisButton.disabled = true;
   elements.trashButton.disabled = true;
   elements.settingsDirectoryPath.textContent = '尚未选择';
   elements.settingsOpenFolderButton.disabled = true;
@@ -464,7 +499,7 @@ function openSidebar() {
 }
 
 function applyNavigatorVisibility() {
-  const available = state.directorySelected && !['calendar', 'wander', 'trash'].includes(state.activeView);
+  const available = state.directorySelected && !['calendar', 'wander', 'analysis', 'trash'].includes(state.activeView);
   const visible = available && state.showNavigator;
   elements.appShell.classList.toggle('navigator-hidden', !visible);
   elements.quickNav.inert = !visible;
@@ -861,6 +896,7 @@ function renderCalendar({ resetScroll = false } = {}) {
   const previousScrollTop = resetScroll ? 0 : elements.calendarView.scrollTop;
   elements.timelineView.classList.add('hidden');
   elements.wanderView.classList.add('hidden');
+  elements.analysisView.classList.add('hidden');
   elements.trashView.classList.add('hidden');
   elements.noResultsView.classList.add('hidden');
   elements.calendarView.classList.remove('hidden');
@@ -1023,6 +1059,7 @@ function renderWander({ preserveScroll = false, reshuffle = false } = {}) {
   const scrollTop = preserveScroll ? elements.wanderView.scrollTop : 0;
   elements.timelineView.classList.add('hidden');
   elements.calendarView.classList.add('hidden');
+  elements.analysisView.classList.add('hidden');
   elements.trashView.classList.add('hidden');
   elements.noResultsView.classList.add('hidden');
   elements.wanderView.classList.remove('hidden');
@@ -1092,6 +1129,7 @@ function renderTrashLoading() {
   elements.timelineView.classList.add('hidden');
   elements.calendarView.classList.add('hidden');
   elements.wanderView.classList.add('hidden');
+  elements.analysisView.classList.add('hidden');
   elements.noResultsView.classList.add('hidden');
   elements.trashView.classList.remove('hidden');
   elements.trashView.innerHTML = `<div class="trash-loading" aria-label="正在读取已回收日记"><span></span><strong>正在整理回收内容</strong></div>`;
@@ -1106,6 +1144,7 @@ function renderTrash() {
   elements.timelineView.classList.add('hidden');
   elements.calendarView.classList.add('hidden');
   elements.wanderView.classList.add('hidden');
+  elements.analysisView.classList.add('hidden');
   elements.noResultsView.classList.add('hidden');
   elements.trashView.classList.remove('hidden');
   elements.entryCount.textContent = `${state.trashEntries.length} 篇`;
@@ -1172,7 +1211,250 @@ async function restoreTrashFromView(id) {
   }
 }
 
+const analysisNumberFormatter = new Intl.NumberFormat('zh-CN');
+const analysisWeekdayNames = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+
+function formatAnalysisNumber(value) {
+  return analysisNumberFormatter.format(Number(value) || 0);
+}
+
+function analysisMonthLabel(month) {
+  if (!/^\d{4}-\d{2}$/.test(month)) return month;
+  return `${month.slice(0, 4)}年${Number(month.slice(5))}月`;
+}
+
+function analysisMonthEnd(month) {
+  const [year, monthNumber] = month.split('-').map(Number);
+  const day = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+  return `${month}-${String(day).padStart(2, '0')}`;
+}
+
+function analysisHeroHtml({ loading = false } = {}) {
+  return `<header class="analysis-hero">
+    <span class="analysis-hero-icon"><svg viewBox="0 0 24 24"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/><path d="m4 8 6-4 6 6 5-4"/></svg></span>
+    <div><h2>文字洞察</h2><p>在本地 SQLite 中分析正文；日记文件和 Frontmatter 始终保持原样。</p></div>
+    <button type="button" data-analysis-refresh aria-label="重新建立分析索引" title="重新建立分析索引"${loading ? ' disabled' : ''}><svg viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5M18.5 9A7 7 0 0 0 6.2 6.2L4 8M5.5 15A7 7 0 0 0 17.8 17.8L20 16"/></svg></button>
+  </header>`;
+}
+
+function analysisFilterHtml(analysis = state.analysis) {
+  const firstDate = state.entries.at(-1)?.date || analysis?.range?.firstDate || '';
+  const lastDate = state.entries[0]?.date || analysis?.range?.lastDate || '';
+  return `<form class="analysis-filter" data-analysis-filter>
+    <label><span>开始日期</span><input type="date" name="startDate" value="${escapeHtml(state.analysisStartDate)}"${firstDate ? ` min="${firstDate}"` : ''}${lastDate ? ` max="${lastDate}"` : ''}></label>
+    <label><span>结束日期</span><input type="date" name="endDate" value="${escapeHtml(state.analysisEndDate)}"${firstDate ? ` min="${firstDate}"` : ''}${lastDate ? ` max="${lastDate}"` : ''}></label>
+    <div class="analysis-filter-actions">
+      <button class="analysis-text-button" type="button" data-analysis-reset>全部时间</button>
+      <button class="analysis-filled-button" type="submit">应用范围</button>
+    </div>
+  </form>`;
+}
+
+function analysisMetricHtml(label, value, helper) {
+  return `<article class="analysis-metric"><span>${label}</span><strong>${value}</strong><small>${helper}</small></article>`;
+}
+
+function analysisMonthlyHtml(monthly) {
+  if (!monthly.length) return '<div class="analysis-section-empty">所选范围内还没有可绘制的月份。</div>';
+  const maximum = Math.max(...monthly.map((item) => item.wordCount), 1);
+  return `<div class="analysis-month-chart" aria-label="每月词数趋势">
+    ${monthly.map((item) => {
+      const height = Math.max(5, Math.round((item.wordCount / maximum) * 100));
+      return `<button class="analysis-month-column" type="button" data-analysis-month="${item.month}" title="${analysisMonthLabel(item.month)}：${formatAnalysisNumber(item.wordCount)} 词，${item.entryCount} 篇">
+        <span class="analysis-month-value">${formatAnalysisNumber(item.wordCount)}</span>
+        <i style="--analysis-bar-height:${height}%"></i>
+        <span>${Number(item.month.slice(5))}月</span>
+        <small>${item.month.slice(0, 4)}</small>
+      </button>`;
+    }).join('')}
+  </div>`;
+}
+
+function analysisWeekdayHtml(weekdays) {
+  const maximum = Math.max(...weekdays.map((item) => item.entryCount), 1);
+  return `<div class="analysis-weekdays">
+    ${weekdays.map((item, index) => `<div class="analysis-weekday-row">
+      <span>${analysisWeekdayNames[index]}</span>
+      <i><b style="width:${Math.round((item.entryCount / maximum) * 100)}%"></b></i>
+      <strong>${item.entryCount}</strong>
+    </div>`).join('')}
+  </div>`;
+}
+
+function analysisTermsHtml(terms) {
+  if (!terms.length) return '<div class="analysis-section-empty">正文词语不足，暂时无法生成词频。</div>';
+  const maximum = Math.max(...terms.map((item) => item.count), 1);
+  const cloud = terms.slice(0, 28).map((item) => {
+    const scale = 0.82 + (item.count / maximum) * 0.72;
+    return `<button type="button" data-analysis-term="${escapeHtml(item.term)}" style="font-size:${scale.toFixed(2)}rem" title="搜索“${escapeHtml(item.term)}”">${escapeHtml(item.term)}<small>${formatAnalysisNumber(item.count)}</small></button>`;
+  }).join('');
+  const ranking = terms.slice(0, 12).map((item, index) => `<button type="button" data-analysis-term="${escapeHtml(item.term)}">
+    <span>${index + 1}</span><strong>${escapeHtml(item.term)}</strong><i><b style="width:${Math.round((item.count / maximum) * 100)}%"></b></i><em>${formatAnalysisNumber(item.count)}</em>
+  </button>`).join('');
+  return `<div class="analysis-terms-layout"><div class="analysis-word-cloud">${cloud}</div><div class="analysis-term-ranking">${ranking}</div></div>`;
+}
+
+function analysisAssociationsHtml(associations) {
+  if (!associations.length) {
+    return '<div class="analysis-section-empty">至少需要 8 个记录日和足够重复的词语，才会显示稳定的共同出现关系。</div>';
+  }
+  return `<div class="analysis-associations">${associations.map((item) => `<article>
+    <div><button type="button" data-analysis-term="${escapeHtml(item.left)}">${escapeHtml(item.left)}</button><svg viewBox="0 0 24 24"><path d="M5 12h14M14 7l5 5-5 5"/></svg><button type="button" data-analysis-term="${escapeHtml(item.right)}">${escapeHtml(item.right)}</button></div>
+    <p>共同出现 ${item.supportDays} 天 · 提升度 ${item.lift.toFixed(2)}</p>
+  </article>`).join('')}</div>`;
+}
+
+function analysisHighlights(analysis) {
+  const highlights = [];
+  const summary = analysis.summary;
+  if (summary.entryCount) {
+    highlights.push(`所选范围包含 ${formatAnalysisNumber(summary.entryCount)} 个记录日，共 ${formatAnalysisNumber(summary.wordCount)} 个分词。`);
+    highlights.push(`平均每个记录日 ${formatAnalysisNumber(summary.averageWordsPerEntry)} 词，最长连续记录 ${summary.longestStreak} 天。`);
+  }
+  const busiestMonth = [...analysis.monthly].sort((left, right) => right.wordCount - left.wordCount)[0];
+  if (busiestMonth) highlights.push(`${analysisMonthLabel(busiestMonth.month)}的正文词数最高，为 ${formatAnalysisNumber(busiestMonth.wordCount)}。`);
+  if (analysis.topTerms[0]) {
+    const term = analysis.topTerms[0];
+    highlights.push(`高频实词“${term.term}”出现 ${formatAnalysisNumber(term.count)} 次，分布在 ${term.documentCount} 个记录日。`);
+  }
+  if (analysis.associations[0]) {
+    const pair = analysis.associations[0];
+    highlights.push(`“${pair.left}”与“${pair.right}”共同出现 ${pair.supportDays} 天；这表示文本关联，不代表因果关系。`);
+  }
+  return highlights;
+}
+
+function renderAnalysisLoading() {
+  updateViewChrome();
+  elements.timelineView.classList.add('hidden');
+  elements.calendarView.classList.add('hidden');
+  elements.wanderView.classList.add('hidden');
+  elements.trashView.classList.add('hidden');
+  elements.noResultsView.classList.add('hidden');
+  elements.analysisView.classList.remove('hidden');
+  elements.entryCount.textContent = '分析中';
+  elements.yearJumpButton.disabled = true;
+  elements.yearDialogList.replaceChildren();
+  elements.quickNavList.replaceChildren();
+  elements.analysisView.innerHTML = `<div class="analysis-inner">
+    ${analysisHeroHtml({ loading: true })}
+    <div class="analysis-loading" aria-live="polite">
+      <span></span><strong data-analysis-progress-text>正在检查日记索引</strong>
+      <div><i data-analysis-progress-bar></i></div>
+      <small>首次分析会读取正文并写入日记库中的 .shiguang/analysis.sqlite3</small>
+    </div>
+  </div>`;
+  updateAnalysisProgress(state.analysisProgress);
+}
+
+function updateAnalysisProgress(progress) {
+  state.analysisProgress = progress || null;
+  if (state.activeView !== 'analysis' || !state.analysisLoading) return;
+  const label = elements.analysisView.querySelector('[data-analysis-progress-text]');
+  const bar = elements.analysisView.querySelector('[data-analysis-progress-bar]');
+  if (!label || !bar || !progress) return;
+  const total = Number(progress.total) || 0;
+  const completed = Number(progress.completed) || 0;
+  const percentage = total ? Math.min(100, Math.round((completed / total) * 100)) : 100;
+  label.textContent = total
+    ? `正在分析 ${completed} / ${total} 篇日记`
+    : '正在整理分析数据库';
+  bar.style.width = `${percentage}%`;
+}
+
+function renderAnalysisError(error) {
+  state.analysisLoading = false;
+  elements.analysisView.innerHTML = `<div class="analysis-inner">
+    ${analysisHeroHtml()}
+    <div class="analysis-error"><span><svg viewBox="0 0 24 24"><path d="M12 8v5M12 17h.01"/><path d="M10.3 4.2 2.9 17a2 2 0 0 0 1.7 3h14.8a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/></svg></span><h3>暂时无法生成洞察</h3><p>${escapeHtml(error.message || '分析失败')}</p><button type="button" data-analysis-retry>重试</button></div>
+  </div>`;
+  elements.entryCount.textContent = '失败';
+}
+
+function renderAnalysis() {
+  updateViewChrome();
+  state.analysisLoading = false;
+  const analysis = state.analysis;
+  elements.timelineView.classList.add('hidden');
+  elements.calendarView.classList.add('hidden');
+  elements.wanderView.classList.add('hidden');
+  elements.trashView.classList.add('hidden');
+  elements.noResultsView.classList.add('hidden');
+  elements.analysisView.classList.remove('hidden');
+  elements.yearJumpButton.disabled = true;
+  elements.yearDialogList.replaceChildren();
+  elements.quickNavList.replaceChildren();
+  if (!analysis) {
+    renderAnalysisError(new Error('分析结果不存在'));
+    return;
+  }
+  const summary = analysis.summary;
+  elements.entryCount.textContent = `${summary.entryCount} 篇`;
+  const synchronized = analysis.synchronizedAt
+    ? dateFormatters.deletedAt.format(new Date(analysis.synchronizedAt))
+    : '尚未同步';
+  const highlights = analysisHighlights(analysis);
+  const content = summary.entryCount
+    ? `<div class="analysis-metrics">
+        ${analysisMetricHtml('记录日', formatAnalysisNumber(summary.activeDays), `覆盖率 ${Math.round(summary.coverageRate * 100)}%`)}
+        ${analysisMetricHtml('正文词数', formatAnalysisNumber(summary.wordCount), `${formatAnalysisNumber(summary.characterCount)} 个非空字符`)}
+        ${analysisMetricHtml('篇均词数', formatAnalysisNumber(summary.averageWordsPerEntry), `${formatAnalysisNumber(summary.paragraphCount)} 个段落`)}
+        ${analysisMetricHtml('最长连续', `${summary.longestStreak} 天`, summary.currentStreak ? `当前连续 ${summary.currentStreak} 天` : '当前没有连续记录')}
+      </div>
+      <section class="analysis-card analysis-wide-card"><header><div><small>时间序列</small><h3>每月正文词数</h3></div><span>点击月份可限定范围</span></header>${analysisMonthlyHtml(analysis.monthly)}</section>
+      <div class="analysis-two-columns">
+        <section class="analysis-card"><header><div><small>记录节律</small><h3>星期分布</h3></div><span>按记录日统计</span></header>${analysisWeekdayHtml(analysis.weekdays)}</section>
+        <section class="analysis-card"><header><div><small>确定性摘要</small><h3>本期概览</h3></div><span>不使用生成式模型</span></header><ul class="analysis-highlights">${highlights.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul></section>
+      </div>
+      <section class="analysis-card analysis-wide-card"><header><div><small>词频统计</small><h3>常见实词</h3></div><span>点击词语可搜索原日记</span></header>${analysisTermsHtml(analysis.topTerms)}</section>
+      <section class="analysis-card analysis-wide-card"><header><div><small>频繁模式</small><h3>同日共同出现</h3></div><span>支持度至少 5%，提升度至少 1.2</span></header>${analysisAssociationsHtml(analysis.associations)}</section>`
+    : `<div class="analysis-empty"><span><svg viewBox="0 0 24 24"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/></svg></span><h3>所选范围内还没有正文</h3><p>写下日记或调整日期范围后，即可生成本地文字洞察。</p></div>`;
+  elements.analysisView.innerHTML = `<div class="analysis-inner">
+    ${analysisHeroHtml()}
+    ${analysisFilterHtml(analysis)}
+    ${content}
+    <footer class="analysis-method">
+      <div><strong>本地、只读正文</strong><p>分析会忽略 Frontmatter、代码、公式和链接地址，不会修改任何 Markdown 文件。SQLite 索引可删除后重建。</p></div>
+      <div><span>上次同步</span><strong>${escapeHtml(synchronized)}</strong><code title="${escapeHtml(analysis.database.path)}">${escapeHtml(analysis.database.path)}</code></div>
+    </footer>
+  </div>`;
+}
+
+async function loadAnalysisView({ force = false } = {}) {
+  const requestId = ++state.viewRequest;
+  state.analysisLoading = true;
+  state.analysisProgress = null;
+  renderAnalysisLoading();
+  setSaveStatus('saving', force ? '重建索引' : '分析正文');
+  const options = {
+    startDate: state.analysisStartDate,
+    endDate: state.analysisEndDate,
+    termLimit: 48
+  };
+  try {
+    const analysis = force
+      ? await dataSource.reindexAnalysis(options)
+      : await dataSource.getAnalysisInsights(options);
+    if (requestId !== state.viewRequest || state.activeView !== 'analysis') return false;
+    state.analysis = analysis;
+    renderAnalysis();
+    setSaveStatus('saved', '已同步');
+    return true;
+  } catch (error) {
+    if (requestId !== state.viewRequest || state.activeView !== 'analysis') return false;
+    renderAnalysisError(error);
+    setSaveStatus('error', '分析失败');
+    showSnackbar(`洞察生成失败：${error.message}`);
+    return false;
+  }
+}
+
 function renderActiveView(options = {}) {
+  if (state.activeView === 'analysis') {
+    if (state.analysisLoading) renderAnalysisLoading();
+    else renderAnalysis();
+    return;
+  }
   if (state.activeView === 'calendar') {
     renderCalendar(options);
     return;
@@ -1339,6 +1621,7 @@ function renderTimeline({ preserveScroll = false, targetMonth = null } = {}) {
   updateViewChrome();
   elements.calendarView.classList.add('hidden');
   elements.wanderView.classList.add('hidden');
+  elements.analysisView.classList.add('hidden');
   elements.trashView.classList.add('hidden');
   const previousScrollTop = preserveScroll ? elements.timelineView.scrollTop : 0;
   const previousGroup = state.timelineGroups.length
@@ -1699,7 +1982,7 @@ async function ensureGalleryIndex() {
 
 async function setActiveView(view, { targetMonth = null } = {}) {
   clearTimelineEntryFocus();
-  const target = ['gallery', 'calendar', 'wander', 'trash'].includes(view) ? view : 'diary';
+  const target = ['gallery', 'calendar', 'wander', 'analysis', 'trash'].includes(view) ? view : 'diary';
   const requestId = ++state.viewRequest;
   try {
     await flushSave();
@@ -1734,6 +2017,11 @@ async function setActiveView(view, { targetMonth = null } = {}) {
     return true;
   }
 
+  if (target === 'analysis') {
+    state.visibleEntries = state.entries;
+    return loadAnalysisView();
+  }
+
   if (target === 'trash') {
     state.visibleEntries = state.entries;
     return loadTrashView();
@@ -1741,6 +2029,7 @@ async function setActiveView(view, { targetMonth = null } = {}) {
 
   elements.calendarView.classList.add('hidden');
   elements.wanderView.classList.add('hidden');
+  elements.analysisView.classList.add('hidden');
   elements.trashView.classList.add('hidden');
 
   if (target === 'gallery') {
@@ -1768,6 +2057,11 @@ async function loadDirectory() {
     state.galleryRequest += 1;
     state.galleryLoadPromise = null;
     state.galleryIndexLoaded = false;
+    state.analysis = null;
+    state.analysisLoading = false;
+    state.analysisProgress = null;
+    state.analysisStartDate = '';
+    state.analysisEndDate = '';
     state.trashEntries = [];
     state.viewRequest += 1;
     state.activeView = 'diary';
@@ -2325,6 +2619,9 @@ function bindEvents() {
   elements.wanderButton.addEventListener('click', () => {
     void setActiveView(state.activeView === 'wander' ? 'diary' : 'wander');
   });
+  elements.analysisButton.addEventListener('click', () => {
+    void setActiveView(state.activeView === 'analysis' ? 'diary' : 'analysis');
+  });
   elements.trashButton.addEventListener('click', () => {
     void setActiveView(state.activeView === 'trash' ? 'diary' : 'trash');
   });
@@ -2335,6 +2632,52 @@ function bindEvents() {
       return;
     }
     if (event.target.closest('[data-trash-refresh]')) void loadTrashView({ showLoading: false });
+  });
+  elements.analysisView.addEventListener('submit', (event) => {
+    const form = event.target.closest('[data-analysis-filter]');
+    if (!form) return;
+    event.preventDefault();
+    const startDate = form.elements.startDate.value;
+    const endDate = form.elements.endDate.value;
+    if (startDate && endDate && startDate > endDate) {
+      showSnackbar('开始日期不能晚于结束日期');
+      return;
+    }
+    state.analysisStartDate = startDate;
+    state.analysisEndDate = endDate;
+    void loadAnalysisView();
+  });
+  elements.analysisView.addEventListener('click', (event) => {
+    if (event.target.closest('[data-analysis-refresh]')) {
+      void loadAnalysisView({ force: true });
+      return;
+    }
+    if (event.target.closest('[data-analysis-retry]')) {
+      void loadAnalysisView();
+      return;
+    }
+    if (event.target.closest('[data-analysis-reset]')) {
+      state.analysisStartDate = '';
+      state.analysisEndDate = '';
+      void loadAnalysisView();
+      return;
+    }
+    const month = event.target.closest('[data-analysis-month]')?.dataset.analysisMonth;
+    if (month) {
+      state.analysisStartDate = `${month}-01`;
+      state.analysisEndDate = analysisMonthEnd(month);
+      void loadAnalysisView();
+      return;
+    }
+    const term = event.target.closest('[data-analysis-term]')?.dataset.analysisTerm;
+    if (term) {
+      void setActiveView('diary').then((changed) => {
+        if (!changed) return;
+        elements.searchInput.value = term;
+        scheduleSearch();
+        elements.searchInput.focus();
+      });
+    }
   });
   elements.calendarView.addEventListener('click', (event) => {
     const navigation = event.target.closest('[data-calendar-nav]');
@@ -2503,10 +2846,10 @@ function bindEvents() {
       scheduleTimelineEntryCenter();
       return;
     }
-    if (state.activeView === 'calendar' || state.activeView === 'wander' || state.activeView === 'trash') return;
+    if (state.activeView === 'calendar' || state.activeView === 'wander' || state.activeView === 'analysis' || state.activeView === 'trash') return;
     clearTimeout(timelineResizeTimer);
     timelineResizeTimer = setTimeout(() => {
-      if (state.activeView === 'calendar' || state.activeView === 'wander' || state.activeView === 'trash') return;
+      if (state.activeView === 'calendar' || state.activeView === 'wander' || state.activeView === 'analysis' || state.activeView === 'trash') return;
       if (!state.timelineGroups.length) return;
       state.measuredMonthHeights.clear();
       renderTimeline({ preserveScroll: true });
@@ -2516,6 +2859,7 @@ function bindEvents() {
 
 async function initialize() {
   bindEvents();
+  desktop?.onAnalysisProgress?.(updateAnalysisProgress);
   setSaveStatus('', '就绪');
   try {
     const config = await dataSource.getConfig();

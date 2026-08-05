@@ -54,6 +54,11 @@
           <span><strong>漫步</strong></span>
           <svg class="year-jump-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
         </button>
+        <button class="year-jump-button analysis-button" id="analysisButton" type="button" aria-pressed="false" disabled>
+          <span class="year-jump-icon"><svg viewBox="0 0 24 24"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/><path d="m4 8 6-4 6 6 5-4"/></svg></span>
+          <span><strong>洞察</strong></span>
+          <svg class="year-jump-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
         <button class="year-jump-button trash-button" id="trashButton" type="button" aria-pressed="false" disabled>
           <span class="year-jump-icon"><svg viewBox="0 0 24 24"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></svg></span>
           <span><strong>回收</strong></span>
@@ -99,6 +104,8 @@
         <section class="calendar-view hidden" id="calendarView" aria-label="日记热力日历"></section>
 
         <section class="wander-view hidden" id="wanderView" aria-label="漫步旧日时光"></section>
+
+        <section class="analysis-view hidden" id="analysisView" aria-label="日记文字洞察"></section>
 
         <section class="trash-view hidden" id="trashView" aria-label="已回收日记"></section>
 

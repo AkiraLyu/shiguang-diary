@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, protocol, shell 
 import { readFile, readdir, mkdir, rename, stat, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { AnalysisService } from './analysis-service.mjs';
 import { copyImageIntoDiary, IMPORTABLE_IMAGE_EXTENSIONS } from './media-import.mjs';
 import { listTrashEntries, moveEntryToTrash, restoreTrashEntry } from './trash-store.mjs';
 
@@ -35,6 +36,43 @@ const searchTextRequests = new Map();
 let searchTextCacheSize = 0;
 let diaryGeneration = 0;
 let trashMutationChain = Promise.resolve();
+let analysisService = null;
+
+function broadcastAnalysisProgress(progress) {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send('diary:analysis-progress', progress);
+  }
+}
+
+async function replaceAnalysisService(root) {
+  const previous = analysisService;
+  analysisService = root ? new AnalysisService(root, { onProgress: broadcastAnalysisProgress }) : null;
+  if (previous) await previous.close();
+}
+
+function requireAnalysisService() {
+  const root = requireRoot();
+  if (!analysisService) analysisService = new AnalysisService(root, { onProgress: broadcastAnalysisProgress });
+  return analysisService;
+}
+
+function analysisOptions(value = {}) {
+  return {
+    startDate: typeof value?.startDate === 'string' ? value.startDate : '',
+    endDate: typeof value?.endDate === 'string' ? value.endDate : '',
+    termLimit: Number(value?.termLimit) || 40
+  };
+}
+
+function refreshAnalysisDate(date) {
+  if (!analysisService) return;
+  void analysisService.indexDate(date).catch((error) => console.error('Failed to update analysis index:', error));
+}
+
+function removeAnalysisDate(date) {
+  if (!analysisService) return;
+  void analysisService.removeDate(date).catch((error) => console.error('Failed to update analysis index:', error));
+}
 
 function queueTrashMutation(task) {
   const request = trashMutationChain.catch(() => undefined).then(task);
@@ -327,6 +365,7 @@ ipcMain.handle('diary:choose-directory', async () => {
   if (result.canceled || !result.filePaths[0]) return { canceled: true };
   diaryRoot = result.filePaths[0];
   resetSearchCache();
+  await replaceAnalysisService(diaryRoot);
   appConfig.diaryRoot = diaryRoot;
   await saveConfig();
   return { canceled: false, path: diaryRoot };
@@ -364,6 +403,14 @@ ipcMain.handle('diary:list', async () => ({ path: requireRoot(), entries: await 
 ipcMain.handle('diary:list-images', async () => listImageEntries());
 
 ipcMain.handle('diary:list-trash', async () => listTrashEntries(requireRoot()));
+
+ipcMain.handle('diary:analysis-insights', async (_event, options) => (
+  requireAnalysisService().insights(analysisOptions(options))
+));
+
+ipcMain.handle('diary:analysis-reindex', async (_event, options) => (
+  requireAnalysisService().reindex(analysisOptions(options))
+));
 
 ipcMain.handle('diary:import-image', async (event, date) => {
   if (!isValidDate(date)) throw new Error('日期无效');
@@ -407,6 +454,7 @@ ipcMain.handle('diary:write', async (_event, date, content) => {
   await writeFile(temporary, content, 'utf8');
   await rename(temporary, target);
   cacheSearchText(date, `${date}\n${content}`.toLocaleLowerCase('zh-CN'));
+  refreshAnalysisDate(date);
   return { saved: true };
 });
 
@@ -415,12 +463,15 @@ ipcMain.handle('diary:delete', async (_event, date) => {
   const root = requireRoot();
   const result = await queueTrashMutation(() => moveEntryToTrash(root, date));
   deleteCachedSearchText(date);
+  removeAnalysisDate(date);
   return result;
 });
 
 ipcMain.handle('diary:restore-trash', async (_event, id) => {
   const root = requireRoot();
-  return queueTrashMutation(() => restoreTrashEntry(root, id));
+  const result = await queueTrashMutation(() => restoreTrashEntry(root, id));
+  refreshAnalysisDate(result.date);
+  return result;
 });
 
 ipcMain.handle('diary:search', async (_event, query) => {
@@ -442,6 +493,7 @@ ipcMain.handle('diary:open-directory', async () => {
 
 app.whenReady().then(async () => {
   await loadConfig();
+  await replaceAnalysisService(diaryRoot);
   nativeTheme.themeSource = appConfig.darkMode ? 'dark' : 'light';
   protocol.handle('diary-image', handleDiaryImageRequest);
   createWindow();
@@ -452,4 +504,8 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('before-quit', () => {
+  void analysisService?.close();
 });

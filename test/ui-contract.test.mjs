@@ -163,6 +163,27 @@ test('recycle view lists and restores diaries stored in the library .Trash', asy
   assert.match(preload, /restoreTrash: \(id\) => ipcRenderer\.invoke\('diary:restore-trash', id\)/);
 });
 
+test('insights view uses the local SQLite analysis service without changing diary frontmatter', async () => {
+  const [html, script, styles, main, preload, store] = await Promise.all([
+    readFile(join(root, 'public', 'index.html'), 'utf8'),
+    readFile(join(root, 'public', 'app.js'), 'utf8'),
+    readFile(join(root, 'public', 'styles.css'), 'utf8'),
+    readFile(join(root, 'electron', 'main.mjs'), 'utf8'),
+    readFile(join(root, 'electron', 'preload.cjs'), 'utf8'),
+    readFile(join(root, 'electron', 'analysis-store.mjs'), 'utf8')
+  ]);
+  assert.match(html, /class="year-jump-button analysis-button" id="analysisButton"/);
+  assert.match(html, /class="analysis-view hidden" id="analysisView"/);
+  assert.match(script, /function renderAnalysis\(\)/);
+  assert.match(script, /dataSource\.getAnalysisInsights\(options\)/);
+  assert.match(styles, /\.analysis-metrics\s*{/);
+  assert.match(main, /ipcMain\.handle\('diary:analysis-insights'/);
+  assert.match(preload, /getAnalysisInsights: \(options\) => ipcRenderer\.invoke\('diary:analysis-insights', options\)/);
+  assert.match(store, /ANALYSIS_DATABASE_NAME = 'analysis\.sqlite3'/);
+  assert.match(store, /stripLeadingFrontmatter/);
+  assert.doesNotMatch(store, /writeFile\(/);
+});
+
 test('dark mode is visually configurable and persisted with desktop settings', async () => {
   const [script, html, styles, main] = await Promise.all([
     readFile(join(root, 'public', 'app.js'), 'utf8'),
