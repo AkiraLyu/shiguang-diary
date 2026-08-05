@@ -7,10 +7,13 @@ contextBridge.exposeInMainWorld('diaryAPI', {
   updateConfig: (patch) => ipcRenderer.invoke('diary:update-config', patch),
   listEntries: () => ipcRenderer.invoke('diary:list'),
   listImages: () => ipcRenderer.invoke('diary:list-images'),
+  listTrash: () => ipcRenderer.invoke('diary:list-trash'),
+  importImage: (date) => ipcRenderer.invoke('diary:import-image', date),
   readEntry: (date) => ipcRenderer.invoke('diary:read', date),
   readImage: (date, source) => ipcRenderer.invoke('diary:read-image', date, source),
   writeEntry: (date, content) => ipcRenderer.invoke('diary:write', date, content),
   deleteEntry: (date) => ipcRenderer.invoke('diary:delete', date),
+  restoreTrash: (id) => ipcRenderer.invoke('diary:restore-trash', id),
   searchEntries: (query) => ipcRenderer.invoke('diary:search', query),
   openDirectory: () => ipcRenderer.invoke('diary:open-directory')
 });

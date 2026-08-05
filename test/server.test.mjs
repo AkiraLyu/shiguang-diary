@@ -31,6 +31,7 @@ test('extracts metadata and a clean summary', () => {
 
 test('keeps diary images inside the selected diary tree', () => {
   assert.match(diaryImagePath('2026-08-04', './images/photo.webp').target, /Diary\/2026\/images\/photo\.webp$/);
+  assert.match(diaryImagePath('2026-08-04', '../0.media/2026-08-04/photo.webp').target, /Diary\/0\.media\/2026-08-04\/photo\.webp$/);
   assert.equal(diaryImagePath('2026-08-04', '../../outside.png'), null);
   assert.equal(diaryImagePath('2026-08-04', './unsafe.svg'), null);
   assert.equal(diaryImagePath('2026-08-04', 'https://example.com/photo.png'), null);

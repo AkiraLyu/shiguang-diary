@@ -4,7 +4,14 @@ import {
   groupEntriesByMonth,
   virtualRange
 } from './timeline-model.js';
+import { buildCalendarYear } from './calendar-model.js';
 import { markdownContinuationEdit, prefixMarkdownLines } from './markdown-editor.js';
+import {
+  entriesAtWholeMonthIntervals,
+  shuffledEntries,
+  wholeMonthDistance,
+  wrappedIndex
+} from './wander-model.js';
 
 const SAVE_DELAY = 600;
 const VIRTUAL_MONTH_WINDOW = 5;
@@ -25,17 +32,30 @@ const state = {
   virtualEnd: 0,
   virtualScrollFrame: 0,
   suppressVirtualScroll: false,
+  timelineFocusDate: null,
   query: '',
   activeView: 'diary',
+  calendarYear: new Date().getFullYear(),
+  wanderDecks: { random: [], today: [] },
+  wanderIndices: { random: 0, today: 0 },
+  wanderRevision: 0,
+  wanderPreparedRevision: -1,
+  wanderPreparedDay: '',
+  wanderAnimating: new Set(),
+  wanderAnimationTokens: { random: 0, today: 0 },
+  trashEntries: [],
+  restoringTrashId: null,
   viewRequest: 0,
   galleryIndexLoaded: false,
   galleryLoadPromise: null,
   galleryRequest: 0,
   zoom: 110,
+  darkMode: false,
   showNavigator: false,
   editingDate: null,
   composeDate: null,
   finishingCompose: false,
+  importingImage: false,
   draft: null,
   pendingDeleteDate: null,
   deleting: false,
@@ -61,12 +81,18 @@ const elements = {
   entryCount: document.querySelector('#entryCount'),
   yearJumpButton: document.querySelector('#yearJumpButton'),
   galleryButton: document.querySelector('#galleryButton'),
+  calendarButton: document.querySelector('#calendarButton'),
+  wanderButton: document.querySelector('#wanderButton'),
+  trashButton: document.querySelector('#trashButton'),
   yearDialog: document.querySelector('#yearDialog'),
   yearDialogList: document.querySelector('#yearDialogList'),
   closeYearButton: document.querySelector('#closeYearButton'),
   saveStatus: document.querySelector('#saveStatus'),
   welcomeView: document.querySelector('#welcomeView'),
   timelineView: document.querySelector('#timelineView'),
+  calendarView: document.querySelector('#calendarView'),
+  wanderView: document.querySelector('#wanderView'),
+  trashView: document.querySelector('#trashView'),
   noResultsView: document.querySelector('#noResultsView'),
   noResultsTitle: document.querySelector('#noResultsTitle'),
   noResultsText: document.querySelector('#noResultsText'),
@@ -81,6 +107,7 @@ const elements = {
   composeLocationInput: document.querySelector('#composeLocationInput'),
   composeEditor: document.querySelector('#composeEditor'),
   composeToolbar: document.querySelector('#composeToolbar'),
+  importImageButton: document.querySelector('#importImageButton'),
   composeSaveStatus: document.querySelector('#composeSaveStatus'),
   closeComposeButton: document.querySelector('#closeComposeButton'),
   appShell: document.querySelector('.app-shell'),
@@ -96,6 +123,8 @@ const elements = {
   zoomOutput: document.querySelector('#zoomOutput'),
   zoomOutButton: document.querySelector('#zoomOutButton'),
   zoomInButton: document.querySelector('#zoomInButton'),
+  darkModeToggle: document.querySelector('#darkModeToggle'),
+  themeColorMeta: document.querySelector('#themeColorMeta'),
   navigatorToggle: document.querySelector('#navigatorToggle'),
   settingsDirectoryPath: document.querySelector('#settingsDirectoryPath'),
   settingsOpenFolderButton: document.querySelector('#settingsOpenFolderButton'),
@@ -120,7 +149,10 @@ const elements = {
 const dateFormatters = {
   weekday: new Intl.DateTimeFormat('zh-CN', { weekday: 'long' }),
   month: new Intl.DateTimeFormat('zh-CN', { month: 'short' }),
-  full: new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })
+  full: new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' }),
+  deletedAt: new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
+  })
 };
 
 function dateFromKey(key) {
@@ -245,6 +277,12 @@ const dataSource = desktop ? {
   async listImages() {
     return desktop.listImages();
   },
+  async listTrash() {
+    return desktop.listTrash();
+  },
+  async importImage(date) {
+    return desktop.importImage(date);
+  },
   async readEntry(date) {
     return desktop.readEntry(date);
   },
@@ -257,6 +295,9 @@ const dataSource = desktop ? {
   async deleteEntry(date) {
     return desktop.deleteEntry(date);
   },
+  async restoreTrash(id) {
+    return desktop.restoreTrash(id);
+  },
   async searchEntries(query) {
     return desktop.searchEntries(query);
   },
@@ -265,11 +306,15 @@ const dataSource = desktop ? {
   }
 } : {
   async getConfig() {
-    return { directoryPath: 'Diary', zoom: 110, showNavigator: false };
+    return { directoryPath: 'Diary', zoom: 110, showNavigator: false, darkMode: false };
   },
   async updateConfig(patch) {
     if (patch.zoom) document.documentElement.style.zoom = String(Number(patch.zoom) / 100);
-    return { zoom: patch.zoom || state.zoom, showNavigator: patch.showNavigator ?? state.showNavigator };
+    return {
+      zoom: patch.zoom || state.zoom,
+      showNavigator: patch.showNavigator ?? state.showNavigator,
+      darkMode: patch.darkMode ?? state.darkMode
+    };
   },
   async status() {
     return { selected: true, path: 'Diary' };
@@ -284,6 +329,13 @@ const dataSource = desktop ? {
   async listImages() {
     const data = await fetchJson('/api/gallery');
     return data.entries;
+  },
+  async listTrash() {
+    const data = await fetchJson('/api/trash');
+    return data.entries;
+  },
+  async importImage() {
+    throw new Error('图片导入仅在桌面应用中可用');
   },
   async readEntry(date) {
     const data = await fetchJson(`/api/entries/${date}`);
@@ -301,6 +353,9 @@ const dataSource = desktop ? {
   },
   async deleteEntry(date) {
     return fetchJson(`/api/entries/${date}`, { method: 'DELETE' });
+  },
+  async restoreTrash(id) {
+    return fetchJson(`/api/trash/${encodeURIComponent(id)}/restore`, { method: 'POST' });
   },
   async searchEntries(query) {
     const data = await fetchJson(`/api/search?q=${encodeURIComponent(query)}`);
@@ -334,10 +389,24 @@ function entriesForActiveView() {
 
 function updateViewChrome() {
   const galleryActive = state.activeView === 'gallery';
-  elements.viewTitle.textContent = galleryActive ? '图库' : '时光轴';
+  const calendarActive = state.activeView === 'calendar';
+  const wanderActive = state.activeView === 'wander';
+  const trashActive = state.activeView === 'trash';
+  elements.viewTitle.textContent = trashActive ? '回收' : wanderActive ? '漫步' : calendarActive ? '日历' : galleryActive ? '图库' : '时光轴';
   elements.galleryButton.setAttribute('aria-pressed', String(galleryActive));
   elements.galleryButton.title = galleryActive ? '返回时光轴' : '打开图库';
-  elements.searchInput.placeholder = galleryActive ? '搜索图片' : '搜索日记';
+  elements.calendarButton.setAttribute('aria-pressed', String(calendarActive));
+  elements.calendarButton.title = calendarActive ? '返回时光轴' : '打开日历';
+  elements.wanderButton.setAttribute('aria-pressed', String(wanderActive));
+  elements.wanderButton.title = wanderActive ? '返回时光轴' : '打开漫步';
+  elements.trashButton.setAttribute('aria-pressed', String(trashActive));
+  elements.trashButton.title = trashActive ? '返回时光轴' : '打开回收';
+  elements.searchInput.placeholder = trashActive
+    ? '回收页面中不可搜索'
+    : wanderActive
+    ? '漫步时光中不可搜索'
+    : calendarActive ? '日历视图中不可搜索' : galleryActive ? '搜索图片' : '搜索日记';
+  elements.searchInput.disabled = !state.directorySelected || calendarActive || wanderActive || trashActive;
   elements.timelineView.setAttribute('aria-label', galleryActive ? '图片时间轴' : '日记时间轴');
   elements.noResultsTitle.textContent = galleryActive
     ? (state.query ? '没有找到图片' : '图库中还没有图片')
@@ -349,13 +418,17 @@ function updateViewChrome() {
 
 function showSelectedState() {
   elements.newButton.disabled = false;
-  elements.searchInput.disabled = false;
   elements.galleryButton.disabled = false;
+  elements.calendarButton.disabled = false;
+  elements.wanderButton.disabled = false;
+  elements.trashButton.disabled = false;
   elements.yearJumpButton.disabled = entriesForActiveView().length === 0;
   elements.settingsDirectoryPath.textContent = state.directoryPath;
   elements.settingsDirectoryPath.title = state.directoryPath;
   elements.settingsOpenFolderButton.disabled = !desktop;
   elements.welcomeView.classList.add('hidden');
+  updateViewChrome();
+  applyNavigatorVisibility();
 }
 
 function showWelcomeState() {
@@ -364,13 +437,20 @@ function showWelcomeState() {
   updateViewChrome();
   elements.welcomeView.classList.remove('hidden');
   elements.timelineView.classList.add('hidden');
+  elements.calendarView.classList.add('hidden');
+  elements.wanderView.classList.add('hidden');
+  elements.trashView.classList.add('hidden');
   elements.noResultsView.classList.add('hidden');
   elements.newButton.disabled = true;
   elements.searchInput.disabled = true;
   elements.yearJumpButton.disabled = true;
   elements.galleryButton.disabled = true;
+  elements.calendarButton.disabled = true;
+  elements.wanderButton.disabled = true;
+  elements.trashButton.disabled = true;
   elements.settingsDirectoryPath.textContent = '尚未选择';
   elements.settingsOpenFolderButton.disabled = true;
+  applyNavigatorVisibility();
 }
 
 function closeSidebar() {
@@ -384,11 +464,14 @@ function openSidebar() {
 }
 
 function applyNavigatorVisibility() {
-  elements.appShell.classList.toggle('navigator-hidden', !state.showNavigator);
-  elements.quickNav.inert = !state.showNavigator;
-  elements.quickNav.setAttribute('aria-hidden', String(!state.showNavigator));
+  const available = state.directorySelected && !['calendar', 'wander', 'trash'].includes(state.activeView);
+  const visible = available && state.showNavigator;
+  elements.appShell.classList.toggle('navigator-hidden', !visible);
+  elements.quickNav.inert = !visible;
+  elements.quickNav.setAttribute('aria-hidden', String(!visible));
   elements.navigatorToggle.checked = state.showNavigator;
-  elements.navigatorButton.setAttribute('aria-pressed', String(state.showNavigator));
+  elements.navigatorButton.disabled = !available;
+  elements.navigatorButton.setAttribute('aria-pressed', String(visible));
 }
 
 async function setNavigatorVisibility(visible) {
@@ -398,6 +481,22 @@ async function setNavigatorVisibility(visible) {
     await dataSource.updateConfig({ showNavigator: state.showNavigator });
   } catch (error) {
     showSnackbar(`设置保存失败：${error.message}`);
+  }
+}
+
+function applyDarkMode() {
+  document.documentElement.dataset.theme = state.darkMode ? 'dark' : 'light';
+  elements.darkModeToggle.checked = state.darkMode;
+  elements.themeColorMeta.content = state.darkMode ? '#141217' : '#f8f7fb';
+}
+
+async function setDarkMode(enabled) {
+  state.darkMode = Boolean(enabled);
+  applyDarkMode();
+  try {
+    await dataSource.updateConfig({ darkMode: state.darkMode });
+  } catch (error) {
+    showSnackbar(`深色模式设置保存失败：${error.message}`);
   }
 }
 
@@ -428,6 +527,7 @@ function openSettings() {
   elements.settingsDirectoryPath.title = state.directoryPath || '';
   elements.settingsOpenFolderButton.disabled = !desktop || !state.directorySelected;
   updateZoomDisplay(state.zoom);
+  applyDarkMode();
   applyNavigatorVisibility();
   if (!elements.settingsDialog.open) elements.settingsDialog.showModal();
 }
@@ -706,6 +806,389 @@ function renderQuickNavigator() {
   elements.quickNavList.append(fragment);
 }
 
+const calendarWeekdays = ['一', '二', '三', '四', '五', '六', '日'];
+
+function defaultCalendarYear() {
+  const currentYear = new Date().getFullYear();
+  if (state.entries.some((entry) => entry.date.startsWith(`${currentYear}-`))) return currentYear;
+  return Number(state.entries[0]?.date.slice(0, 4)) || currentYear;
+}
+
+function renderCalendarYearChoices() {
+  const counts = new Map();
+  for (const entry of state.entries) {
+    const year = entry.date.slice(0, 4);
+    counts.set(year, (counts.get(year) || 0) + 1);
+  }
+  const fragment = document.createDocumentFragment();
+  for (const [year, count] of counts) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'year-choice';
+    button.dataset.jumpYear = year;
+    button.innerHTML = `<span>${year}</span><span>${count}</span>`;
+    fragment.append(button);
+  }
+  elements.yearDialogList.replaceChildren(fragment);
+  elements.yearJumpButton.disabled = counts.size === 0;
+}
+
+function calendarMonthHtml(month, currentDate) {
+  const weekdays = calendarWeekdays.map((weekday) => `<span>${weekday}</span>`).join('');
+  const cells = month.cells.map((cell) => {
+    if (!cell) return '<span class="calendar-day-spacer" aria-hidden="true"></span>';
+    const status = cell.recorded ? '已有日记' : '空白日期';
+    const action = cell.recorded ? '打开日记' : '新建日记';
+    const today = cell.date === currentDate ? ' today' : '';
+    return `<button class="calendar-day ${cell.recorded ? 'recorded' : 'empty'}${today}" type="button" data-calendar-date="${cell.date}" aria-label="${cell.date}，${status}，${action}" title="${action}"><span>${cell.day}</span></button>`;
+  }).join('');
+  return `<section class="calendar-month" data-calendar-month="${month.monthIndex + 1}">
+    <header class="calendar-month-header">
+      <h2>${month.monthIndex + 1}月</h2>
+      <span class="calendar-month-count${month.count ? ' has-entries' : ''}">${month.count} 篇</span>
+    </header>
+    <div class="calendar-weekdays" aria-hidden="true">${weekdays}</div>
+    <div class="calendar-days">${cells}</div>
+  </section>`;
+}
+
+function renderCalendar({ resetScroll = false } = {}) {
+  updateViewChrome();
+  const recordedDates = new Set(state.entries.map((entry) => entry.date));
+  const months = buildCalendarYear(state.calendarYear, recordedDates);
+  const yearCount = months.reduce((total, month) => total + month.count, 0);
+  const currentDate = todayKey();
+  const previousScrollTop = resetScroll ? 0 : elements.calendarView.scrollTop;
+  elements.timelineView.classList.add('hidden');
+  elements.wanderView.classList.add('hidden');
+  elements.trashView.classList.add('hidden');
+  elements.noResultsView.classList.add('hidden');
+  elements.calendarView.classList.remove('hidden');
+  elements.entryCount.textContent = `${yearCount} 篇`;
+  renderCalendarYearChoices();
+  elements.calendarView.innerHTML = `<div class="calendar-inner">
+    <header class="calendar-year-toolbar">
+      <button class="calendar-year-button" type="button" data-calendar-nav="-1" aria-label="上一年" title="上一年"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
+      <div class="calendar-year-copy"><strong>${state.calendarYear}</strong><span>${yearCount ? `共记录 ${yearCount} 篇日记` : '还没有日记，点击日期开始记录'}</span></div>
+      <button class="calendar-year-button" type="button" data-calendar-nav="1" aria-label="下一年" title="下一年"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+    </header>
+    <div class="calendar-legend" aria-label="日历图例"><span><i class="recorded"></i>已有日记</span><span><i></i>空白日期</span></div>
+    <div class="calendar-months">${months.map((month) => calendarMonthHtml(month, currentDate)).join('')}</div>
+  </div>`;
+  elements.calendarView.scrollTop = previousScrollTop;
+}
+
+const wanderDeckDetails = {
+  random: {
+    title: '随机日记',
+    description: '从日记库中随机遇见一段旧时光',
+    icon: '<path d="M4 7h3c4.5 0 5.5 10 10 10h3M17 4l3 3-3 3M4 17h3c1.5 0 2.6-1.1 3.6-2.6M14.2 9.5c.8-1.4 1.7-2.5 2.8-2.5h3M17 14l3 3-3 3"/>'
+  },
+  today: {
+    title: '那年今天',
+    description: '重逢与今天相隔完整月份的记录',
+    icon: '<path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6M4 4v4.6h4.6M12 7v5l3 2"/>'
+  }
+};
+
+function prepareWanderDecks({ reshuffle = false } = {}) {
+  const referenceDay = todayKey();
+  const stale = state.wanderPreparedRevision !== state.wanderRevision
+    || state.wanderPreparedDay !== referenceDay;
+  if (!stale && !reshuffle) return;
+  state.wanderDecks.random = shuffledEntries(state.entries);
+  state.wanderDecks.today = entriesAtWholeMonthIntervals(state.entries, referenceDay);
+  state.wanderIndices.random = 0;
+  state.wanderIndices.today = 0;
+  state.wanderPreparedRevision = state.wanderRevision;
+  state.wanderPreparedDay = referenceDay;
+}
+
+function wanderDistanceLabel(entry) {
+  const distance = wholeMonthDistance(entry.date, state.wanderPreparedDay);
+  if (!distance) return '旧日相遇';
+  const years = Math.floor(distance / 12);
+  const months = distance % 12;
+  if (!years) return `${months} 个月前`;
+  if (!months) return `${years} 年前`;
+  return `${years} 年 ${months} 个月前`;
+}
+
+function wanderCardBodyHtml(entry) {
+  if (entry.content === undefined) {
+    return '<div class="wander-card-loading" aria-label="正在读取日记"><i></i><i></i><i></i></div>';
+  }
+  if (!entry.body.trim()) return '<p class="wander-card-empty">这一天还没有写下正文。</p>';
+  const preview = entry.body.length > 1800 ? `${entry.body.slice(0, 1800)}\n\n…` : entry.body;
+  return markdownToHtml(preview);
+}
+
+function wanderCardHtml(entry, offset, deckName) {
+  const date = dateFromKey(entry.date);
+  const position = offset === 0 ? 'current' : offset > 0 ? 'next' : 'previous';
+  const label = deckName === 'today' ? wanderDistanceLabel(entry) : '随机相遇';
+  return `<article class="wander-card is-${position}" data-wander-offset="${offset}" data-date="${entry.date}"${offset ? ' aria-hidden="true" inert' : ''}>
+    <header class="wander-card-header">
+      <div class="wander-card-date">
+        <strong>${date.getFullYear()}</strong>
+        <span>${date.getMonth() + 1}月${date.getDate()}日 · ${dateFormatters.weekday.format(date)}</span>
+      </div>
+      <span class="wander-card-label">${label}</span>
+    </header>
+    <div class="wander-card-meta">${metadataHtml(entry)}</div>
+    <div class="wander-card-body bubble-body">${wanderCardBodyHtml(entry)}</div>
+    <footer class="wander-card-footer">
+      <span>${entry.date}</span>
+      <button type="button" data-wander-open="${entry.date}">打开日记<svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+    </footer>
+  </article>`;
+}
+
+function wanderSectionHtml(name) {
+  const details = wanderDeckDetails[name];
+  const shuffle = name === 'random'
+    ? `<button class="wander-control-button" type="button" data-wander-shuffle="random" aria-label="重新随机排列" title="重新随机排列"><svg viewBox="0 0 24 24">${details.icon}</svg></button>`
+    : '';
+  return `<section class="wander-section" data-wander-section="${name}">
+    <header class="wander-section-header">
+      <span class="wander-section-icon"><svg viewBox="0 0 24 24">${details.icon}</svg></span>
+      <div class="wander-section-title"><h2>${details.title}</h2><p>${details.description}</p></div>
+      <div class="wander-controls">
+        ${shuffle}
+        <button class="wander-control-button" type="button" data-wander-move="-1" data-wander-name="${name}" aria-label="上一张日记"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
+        <button class="wander-control-button" type="button" data-wander-move="1" data-wander-name="${name}" aria-label="下一张日记"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+      </div>
+    </header>
+    <div class="wander-deck" data-wander-deck="${name}" tabindex="0" aria-label="${details.title}卡片"></div>
+    <div class="wander-deck-progress"><span data-wander-progress="${name}"></span><i></i></div>
+  </section>`;
+}
+
+function requestWanderContent(name) {
+  const entries = state.wanderDecks[name];
+  if (!entries.length) return;
+  const current = state.wanderIndices[name];
+  const candidates = [
+    entries[current],
+    entries[wrappedIndex(current + 1, entries.length)],
+    entries[wrappedIndex(current - 1, entries.length)]
+  ];
+  for (const entry of new Set(candidates)) {
+    if (!entry || entry.content !== undefined) continue;
+    void loadEntryContent(entry.date, { priority: entry === entries[current] }).then(() => {
+      if (
+        state.activeView === 'wander'
+        && !state.wanderAnimating.has(name)
+        && state.wanderDecks[name].includes(entry)
+      ) renderWanderDeck(name);
+    });
+  }
+}
+
+function renderWanderDeck(name) {
+  const deck = elements.wanderView.querySelector(`[data-wander-deck="${name}"]`);
+  if (!deck) return;
+  deck.classList.remove('is-sliding-next', 'is-sliding-previous');
+  const entries = state.wanderDecks[name];
+  const section = deck.closest('[data-wander-section]');
+  const controls = section.querySelectorAll('[data-wander-move]');
+  controls.forEach((button) => { button.disabled = entries.length < 2; });
+  const progress = section.querySelector(`[data-wander-progress="${name}"]`);
+  if (!entries.length) {
+    progress.textContent = '0 / 0';
+    deck.innerHTML = `<article class="wander-empty-card">
+      <span><svg viewBox="0 0 24 24">${wanderDeckDetails[name].icon}</svg></span>
+      <h3>${name === 'today' ? '还没有“那年今天”' : '日记库还是空的'}</h3>
+      <p>${name === 'today' ? '当日号相同、且与今天相隔完整月份的日记会出现在这里。' : '写下一篇日记后，再来旧时光里漫步。'}</p>
+    </article>`;
+    return;
+  }
+
+  const current = wrappedIndex(state.wanderIndices[name], entries.length);
+  state.wanderIndices[name] = current;
+  progress.textContent = `${current + 1} / ${entries.length}`;
+  const offsets = entries.length === 1 ? [0] : [-1, 1, 0];
+  deck.innerHTML = offsets.map((offset) => (
+    wanderCardHtml(entries[wrappedIndex(current + offset, entries.length)], offset, name)
+  )).join('');
+  requestWanderContent(name);
+}
+
+function renderWander({ preserveScroll = false, reshuffle = false } = {}) {
+  updateViewChrome();
+  prepareWanderDecks({ reshuffle });
+  state.wanderAnimationTokens.random += 1;
+  state.wanderAnimationTokens.today += 1;
+  state.wanderAnimating.clear();
+  const scrollTop = preserveScroll ? elements.wanderView.scrollTop : 0;
+  elements.timelineView.classList.add('hidden');
+  elements.calendarView.classList.add('hidden');
+  elements.trashView.classList.add('hidden');
+  elements.noResultsView.classList.add('hidden');
+  elements.wanderView.classList.remove('hidden');
+  elements.entryCount.textContent = '2 组';
+  elements.wanderView.innerHTML = `<div class="wander-inner">
+    <header class="wander-hero">
+      <span class="wander-hero-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="m15.5 8.5-2.2 4.8-4.8 2.2 2.2-4.8 4.8-2.2Z"/></svg></span>
+      <div><h2>在旧时光里漫步</h2><p>左右切换卡片，随机重逢一段日记。</p></div>
+      <button type="button" data-wander-shuffle="random"><svg viewBox="0 0 24 24"><path d="M4 7h3c4.5 0 5.5 10 10 10h3M17 4l3 3-3 3M4 17h3c1.5 0 2.6-1.1 3.6-2.6M14.2 9.5c.8-1.4 1.7-2.5 2.8-2.5h3M17 14l3 3-3 3"/></svg>重新漫步</button>
+    </header>
+    ${wanderSectionHtml('random')}
+    ${wanderSectionHtml('today')}
+  </div>`;
+  renderWanderDeck('random');
+  renderWanderDeck('today');
+  elements.wanderView.scrollTop = scrollTop;
+}
+
+function shuffleWanderDeck() {
+  state.wanderAnimationTokens.random += 1;
+  state.wanderAnimating.delete('random');
+  state.wanderDecks.random = shuffledEntries(state.entries);
+  state.wanderIndices.random = 0;
+  renderWanderDeck('random');
+}
+
+function moveWanderDeck(name, direction) {
+  const entries = state.wanderDecks[name];
+  const deck = elements.wanderView.querySelector(`[data-wander-deck="${name}"]`);
+  if (!deck || entries.length < 2 || state.wanderAnimating.has(name)) return;
+  state.wanderAnimating.add(name);
+  const token = ++state.wanderAnimationTokens[name];
+  deck.classList.add(direction > 0 ? 'is-sliding-next' : 'is-sliding-previous');
+  const delay = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 280;
+  setTimeout(() => {
+    if (state.wanderAnimationTokens[name] !== token) return;
+    deck.classList.remove('is-sliding-next', 'is-sliding-previous');
+    state.wanderIndices[name] = wrappedIndex(state.wanderIndices[name] + direction, entries.length);
+    state.wanderAnimating.delete(name);
+    if (state.activeView === 'wander') renderWanderDeck(name);
+  }, delay);
+}
+
+function trashDeletedAtLabel(value) {
+  const deletedAt = new Date(value);
+  return Number.isNaN(deletedAt.getTime()) ? '回收时间未知' : `回收于 ${dateFormatters.deletedAt.format(deletedAt)}`;
+}
+
+function trashCardHtml(entry) {
+  const date = dateFromKey(entry.date);
+  const restoring = state.restoringTrashId === entry.id;
+  const duplicateLabel = entry.sequence ? `<span class="trash-version">同日版本 ${entry.sequence + 1}</span>` : '';
+  return `<article class="trash-card" data-trash-id="${escapeHtml(entry.id)}">
+    <div class="trash-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></svg></div>
+    <div class="trash-card-copy">
+      <div class="trash-card-title"><strong>${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日</strong>${duplicateLabel}</div>
+      <span>${dateFormatters.weekday.format(date)} · ${trashDeletedAtLabel(entry.deletedAt)}</span>
+    </div>
+    <button class="trash-restore-button" type="button" data-trash-restore="${escapeHtml(entry.id)}"${restoring ? ' disabled' : ''}>
+      <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6M4 4v4.6h4.6"/></svg>
+      ${restoring ? '正在恢复' : '恢复日记'}
+    </button>
+  </article>`;
+}
+
+function renderTrashLoading() {
+  elements.timelineView.classList.add('hidden');
+  elements.calendarView.classList.add('hidden');
+  elements.wanderView.classList.add('hidden');
+  elements.noResultsView.classList.add('hidden');
+  elements.trashView.classList.remove('hidden');
+  elements.trashView.innerHTML = `<div class="trash-loading" aria-label="正在读取已回收日记"><span></span><strong>正在整理回收内容</strong></div>`;
+  elements.entryCount.textContent = '读取中';
+  elements.yearJumpButton.disabled = true;
+  elements.yearDialogList.replaceChildren();
+  elements.quickNavList.replaceChildren();
+}
+
+function renderTrash() {
+  updateViewChrome();
+  elements.timelineView.classList.add('hidden');
+  elements.calendarView.classList.add('hidden');
+  elements.wanderView.classList.add('hidden');
+  elements.noResultsView.classList.add('hidden');
+  elements.trashView.classList.remove('hidden');
+  elements.entryCount.textContent = `${state.trashEntries.length} 篇`;
+  elements.yearJumpButton.disabled = true;
+  elements.yearDialogList.replaceChildren();
+  elements.quickNavList.replaceChildren();
+  const content = state.trashEntries.length
+    ? `<div class="trash-grid">${state.trashEntries.map(trashCardHtml).join('')}</div>`
+    : `<div class="trash-empty">
+        <span><svg viewBox="0 0 24 24"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></svg></span>
+        <h3>回收中还没有日记</h3>
+        <p>删除的 Markdown 日记会保存在日记库根目录的 .Trash 文件夹中。</p>
+      </div>`;
+  elements.trashView.innerHTML = `<div class="trash-inner">
+    <header class="trash-hero">
+      <span class="trash-hero-icon"><svg viewBox="0 0 24 24"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></svg></span>
+      <div><h2>已回收的日记</h2><p>文件保存在当前日记库的 <code>.Trash</code> 文件夹中，可随时恢复。</p></div>
+      <button type="button" data-trash-refresh aria-label="刷新回收内容" title="刷新"><svg viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5M18.5 9A7 7 0 0 0 6.2 6.2L4 8M5.5 15A7 7 0 0 0 17.8 17.8L20 16"/></svg></button>
+    </header>
+    ${content}
+  </div>`;
+}
+
+async function loadTrashView({ showLoading = true } = {}) {
+  const requestId = ++state.viewRequest;
+  if (showLoading) renderTrashLoading();
+  setSaveStatus('saving', '读取回收');
+  try {
+    const entries = await dataSource.listTrash();
+    if (requestId !== state.viewRequest || state.activeView !== 'trash') return false;
+    state.trashEntries = entries;
+    renderTrash();
+    setSaveStatus('saved', '已同步');
+    return true;
+  } catch (error) {
+    if (requestId !== state.viewRequest || state.activeView !== 'trash') return false;
+    renderTrash();
+    setSaveStatus('error', '读取失败');
+    showSnackbar(`回收读取失败：${error.message}`);
+    return false;
+  }
+}
+
+async function restoreTrashFromView(id) {
+  if (!id || state.restoringTrashId) return;
+  state.restoringTrashId = id;
+  renderTrash();
+  try {
+    const result = await dataSource.restoreTrash(id);
+    state.trashEntries = state.trashEntries.filter((entry) => entry.id !== id);
+    if (!entryForDate(result.date)) {
+      state.entries.push(normalizeEntry({ date: result.date }));
+      state.entries.sort((left, right) => right.date.localeCompare(left.date));
+      rebuildEntryIndex();
+      state.wanderRevision += 1;
+      state.galleryIndexLoaded = false;
+    }
+    showSnackbar('日记已恢复到时间轴');
+  } catch (error) {
+    showSnackbar(`恢复失败：${error.message}`);
+  } finally {
+    state.restoringTrashId = null;
+    if (state.activeView === 'trash') renderTrash();
+  }
+}
+
+function renderActiveView(options = {}) {
+  if (state.activeView === 'calendar') {
+    renderCalendar(options);
+    return;
+  }
+  if (state.activeView === 'wander') {
+    renderWander(options);
+    return;
+  }
+  if (state.activeView === 'trash') {
+    renderTrash(options);
+    return;
+  }
+  renderQuickNavigator();
+  renderTimeline(options);
+}
+
 function prepareVisibleEntries() {
   if (!state.query) state.visibleEntries = entriesForActiveView();
 }
@@ -854,6 +1337,9 @@ function renderVirtualWindow(centerIndex, { scrollTop = elements.timelineView.sc
 
 function renderTimeline({ preserveScroll = false, targetMonth = null } = {}) {
   updateViewChrome();
+  elements.calendarView.classList.add('hidden');
+  elements.wanderView.classList.add('hidden');
+  elements.trashView.classList.add('hidden');
   const previousScrollTop = preserveScroll ? elements.timelineView.scrollTop : 0;
   const previousGroup = state.timelineGroups.length
     ? state.timelineGroups[Math.min(state.timelineGroups.length - 1, Math.floor((state.virtualStart + state.virtualEnd) / 2))]
@@ -895,7 +1381,7 @@ function renderTimeline({ preserveScroll = false, targetMonth = null } = {}) {
 }
 
 function handleVirtualTimelineScroll() {
-  if (state.suppressVirtualScroll || state.virtualScrollFrame || !state.timelineGroups.length) return;
+  if (state.timelineFocusDate || state.suppressVirtualScroll || state.virtualScrollFrame || !state.timelineGroups.length) return;
   state.virtualScrollFrame = requestAnimationFrame(() => {
     state.virtualScrollFrame = 0;
     const sections = [...elements.timelineView.querySelectorAll('[data-month-index]')];
@@ -1211,15 +1697,16 @@ async function ensureGalleryIndex() {
   }
 }
 
-async function setActiveView(view) {
-  const target = view === 'gallery' ? 'gallery' : 'diary';
+async function setActiveView(view, { targetMonth = null } = {}) {
+  clearTimelineEntryFocus();
+  const target = ['gallery', 'calendar', 'wander', 'trash'].includes(view) ? view : 'diary';
   const requestId = ++state.viewRequest;
   try {
     await flushSave();
   } catch {
-    return;
+    return false;
   }
-  if (requestId !== state.viewRequest) return;
+  if (requestId !== state.viewRequest) return false;
   state.activeView = target;
   state.editingDate = null;
   state.draft = null;
@@ -1230,7 +1717,31 @@ async function setActiveView(view) {
   contentObserver?.disconnect();
   galleryObserver?.disconnect();
   updateViewChrome();
+  applyNavigatorVisibility();
   closeSidebar();
+
+  if (target === 'calendar') {
+    state.visibleEntries = state.entries;
+    renderCalendar();
+    setSaveStatus('saved', '已同步');
+    return true;
+  }
+
+  if (target === 'wander') {
+    state.visibleEntries = state.entries;
+    renderWander({ reshuffle: true });
+    setSaveStatus('saved', '已同步');
+    return true;
+  }
+
+  if (target === 'trash') {
+    state.visibleEntries = state.entries;
+    return loadTrashView();
+  }
+
+  elements.calendarView.classList.add('hidden');
+  elements.wanderView.classList.add('hidden');
+  elements.trashView.classList.add('hidden');
 
   if (target === 'gallery') {
     renderGalleryLoading();
@@ -1240,13 +1751,14 @@ async function setActiveView(view) {
     } catch (error) {
       if (requestId === state.viewRequest) showSnackbar(`图库读取失败：${error.message}`);
     }
-    if (requestId !== state.viewRequest || state.activeView !== 'gallery') return;
+    if (requestId !== state.viewRequest || state.activeView !== 'gallery') return false;
   }
 
   state.visibleEntries = entriesForActiveView();
   renderQuickNavigator();
-  renderTimeline();
+  renderTimeline({ targetMonth });
   setSaveStatus('saved', '已同步');
+  return true;
 }
 
 async function loadDirectory() {
@@ -1256,12 +1768,16 @@ async function loadDirectory() {
     state.galleryRequest += 1;
     state.galleryLoadPromise = null;
     state.galleryIndexLoaded = false;
+    state.trashEntries = [];
     state.viewRequest += 1;
     state.activeView = 'diary';
     state.directorySelected = true;
     state.directoryPath = data.path;
     state.entries = data.entries.map(normalizeEntry).sort((a, b) => b.date.localeCompare(a.date));
     rebuildEntryIndex();
+    state.wanderRevision += 1;
+    state.wanderPreparedRevision = -1;
+    state.calendarYear = defaultCalendarYear();
     state.visibleEntries = state.entries;
     state.measuredMonthHeights.clear();
     contentRequests.clear();
@@ -1314,6 +1830,7 @@ async function openComposeEditor(date) {
   elements.composeWeatherInput.value = state.draft.fields.天气;
   elements.composeLocationInput.value = state.draft.fields.地点;
   elements.composeEditor.value = state.draft.body;
+  elements.importImageButton.disabled = !desktop;
   setSaveStatus('saved', '已保存');
   if (!elements.composeDialog.open) elements.composeDialog.showModal();
   requestAnimationFrame(() => elements.composeEditor.focus());
@@ -1397,6 +1914,41 @@ function applyMarkdownTool(action) {
   if (action === 'quote') prefixComposeLines(() => '> ');
 }
 
+async function importImageIntoCompose() {
+  if (!state.composeDate || state.importingImage || !desktop) return;
+  const editor = elements.composeEditor;
+  const date = state.composeDate;
+  const selectionStart = editor.selectionStart;
+  const selectionEnd = editor.selectionEnd;
+  const selectedText = editor.value.slice(selectionStart, selectionEnd).trim();
+  state.importingImage = true;
+  elements.importImageButton.disabled = true;
+  setSaveStatus('saving', '选择图片');
+  try {
+    const result = await dataSource.importImage(date);
+    if (result.canceled) {
+      setSaveStatus(state.dirty ? 'saving' : 'saved', state.dirty ? '等待保存' : '已保存');
+      return;
+    }
+    const alt = (selectedText || result.alt || '图片')
+      .replace(/[\[\]\r\n]+/g, ' ')
+      .trim() || '图片';
+    const markdown = `![${alt}](<${result.path}>)`;
+    editor.setRangeText(markdown, selectionStart, selectionEnd, 'end');
+    editor.focus();
+    const cursor = selectionStart + markdown.length;
+    editor.setSelectionRange(cursor, cursor);
+    updateComposeBody();
+    showSnackbar('图片已复制并插入日记');
+  } catch (error) {
+    setSaveStatus(state.dirty ? 'saving' : 'saved', state.dirty ? '等待保存' : '已保存');
+    showSnackbar(`图片导入失败：${error.message}`);
+  } finally {
+    state.importingImage = false;
+    elements.importImageButton.disabled = !desktop;
+  }
+}
+
 async function finishComposeEditing() {
   if (!state.composeDate || state.finishingCompose) return;
   state.finishingCompose = true;
@@ -1407,8 +1959,7 @@ async function finishComposeEditing() {
     state.composeDate = null;
     state.draft = null;
     elements.composeDialog.close();
-    renderQuickNavigator();
-    renderTimeline({ preserveScroll: true });
+    renderActiveView({ preserveScroll: true });
   } catch {
     showSnackbar('日记尚未保存，请重试');
   } finally {
@@ -1493,7 +2044,7 @@ async function createEntry(date) {
   const existing = entryForDate(date);
   if (existing) {
     showSnackbar('这一天已有日记');
-    if (state.activeView === 'gallery') await setActiveView('diary');
+    if (state.activeView !== 'diary') await setActiveView('diary');
     await startEditing(date);
     return;
   }
@@ -1507,12 +2058,13 @@ async function createEntry(date) {
     state.entries.push(entry);
     state.entries.sort((a, b) => b.date.localeCompare(a.date));
     rebuildEntryIndex();
+    state.wanderRevision += 1;
     state.visibleEntries = entriesForActiveView();
-    renderQuickNavigator();
-    renderTimeline({ targetMonth: date.slice(0, 7) });
+    renderActiveView({ targetMonth: date.slice(0, 7) });
     await openComposeEditor(date);
     showSnackbar('新日记已创建');
   } catch (error) {
+    if (state.activeView === 'calendar') renderCalendar();
     showSnackbar(error.message);
   }
 }
@@ -1534,8 +2086,10 @@ async function confirmDeleteEntry() {
   try {
     await flushSave();
     await dataSource.deleteEntry(date);
+    state.trashEntries = [];
     state.entries = state.entries.filter((entry) => entry.date !== date);
     rebuildEntryIndex();
+    state.wanderRevision += 1;
     state.visibleEntries = entriesForActiveView();
     state.query = '';
     elements.searchInput.value = '';
@@ -1549,9 +2103,8 @@ async function confirmDeleteEntry() {
     }
     state.pendingDeleteDate = null;
     elements.deleteDialog.close();
-    renderQuickNavigator();
-    renderTimeline({ preserveScroll: true });
-    showSnackbar(desktop ? '日记已移入系统回收站' : '日记已移入 .diary-trash 恢复目录');
+    renderActiveView({ preserveScroll: true });
+    showSnackbar('日记已移入日记库的 .Trash');
   } catch (error) {
     showSnackbar(`删除失败：${error.message}`);
   } finally {
@@ -1649,6 +2202,71 @@ function jumpToTimelineMonth(month) {
   });
 }
 
+let timelineFocusObserver;
+let timelineFocusFrame = 0;
+let timelineFocusTimer;
+
+function clearTimelineEntryFocus() {
+  timelineFocusObserver?.disconnect();
+  timelineFocusObserver = null;
+  clearTimeout(timelineFocusTimer);
+  timelineFocusTimer = null;
+  if (timelineFocusFrame) cancelAnimationFrame(timelineFocusFrame);
+  timelineFocusFrame = 0;
+  state.timelineFocusDate = null;
+}
+
+function centerFocusedTimelineEntry() {
+  timelineFocusFrame = 0;
+  if (!state.timelineFocusDate || state.activeView !== 'diary') return;
+  const entry = elements.timelineView.querySelector(`.timeline-entry[data-date="${state.timelineFocusDate}"]`);
+  if (!entry) return;
+  const viewport = elements.timelineView.getBoundingClientRect();
+  const card = entry.getBoundingClientRect();
+  const delta = card.top + card.height / 2 - (viewport.top + viewport.height / 2);
+  if (Math.abs(delta) < 0.5) return;
+  state.suppressVirtualScroll = true;
+  elements.timelineView.scrollTop += delta;
+  requestAnimationFrame(() => { state.suppressVirtualScroll = false; });
+}
+
+function scheduleTimelineEntryCenter() {
+  if (timelineFocusFrame) return;
+  timelineFocusFrame = requestAnimationFrame(centerFocusedTimelineEntry);
+}
+
+function focusTimelineEntry(date) {
+  clearTimelineEntryFocus();
+  state.timelineFocusDate = date;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (state.timelineFocusDate !== date || state.activeView !== 'diary') return;
+    const entry = elements.timelineView.querySelector(`.timeline-entry[data-date="${date}"]`);
+    const inner = elements.timelineView.querySelector('.timeline-inner');
+    if (!entry || !inner) {
+      clearTimelineEntryFocus();
+      showSnackbar('已打开时间轴，但未能定位这篇日记');
+      return;
+    }
+    entry.classList.add('calendar-jump-target');
+    setTimeout(() => entry.classList.remove('calendar-jump-target'), 1400);
+    timelineFocusObserver = new ResizeObserver(scheduleTimelineEntryCenter);
+    timelineFocusObserver.observe(inner);
+    timelineFocusObserver.observe(entry);
+    scheduleTimelineEntryCenter();
+    timelineFocusTimer = setTimeout(clearTimelineEntryFocus, 3000);
+  }));
+}
+
+async function openTimelineDate(date) {
+  const loaded = await loadEntryContent(date, { priority: true });
+  if (!loaded) return;
+  const switched = await setActiveView('diary', { targetMonth: date.slice(0, 7) });
+  if (!switched || state.activeView !== 'diary') return;
+  focusTimelineEntry(date);
+}
+
+let wanderPointer = null;
+
 function bindEvents() {
   elements.welcomeChooseButton.addEventListener('click', () => void chooseDirectory());
   elements.settingsChooseFolderButton.addEventListener('click', () => void chooseDirectory());
@@ -1671,6 +2289,7 @@ function bindEvents() {
   elements.zoomInput.addEventListener('input', () => scheduleZoom(elements.zoomInput.value));
   elements.zoomOutButton.addEventListener('click', () => scheduleZoom(state.zoom - 5));
   elements.zoomInButton.addEventListener('click', () => scheduleZoom(state.zoom + 5));
+  elements.darkModeToggle.addEventListener('change', () => void setDarkMode(elements.darkModeToggle.checked));
   elements.newButton.addEventListener('click', openDateDialog);
   elements.cancelDateButton.addEventListener('click', () => elements.dateDialog.close());
   elements.dateForm.addEventListener('submit', (event) => {
@@ -1686,6 +2305,7 @@ function bindEvents() {
     const button = event.target.closest('[data-markdown]');
     if (button) applyMarkdownTool(button.dataset.markdown);
   });
+  elements.importImageButton.addEventListener('click', () => void importImageIntoCompose());
   elements.composeForm.addEventListener('submit', (event) => {
     event.preventDefault();
     void finishComposeEditing();
@@ -1699,14 +2319,98 @@ function bindEvents() {
   elements.galleryButton.addEventListener('click', () => {
     void setActiveView(state.activeView === 'gallery' ? 'diary' : 'gallery');
   });
+  elements.calendarButton.addEventListener('click', () => {
+    void setActiveView(state.activeView === 'calendar' ? 'diary' : 'calendar');
+  });
+  elements.wanderButton.addEventListener('click', () => {
+    void setActiveView(state.activeView === 'wander' ? 'diary' : 'wander');
+  });
+  elements.trashButton.addEventListener('click', () => {
+    void setActiveView(state.activeView === 'trash' ? 'diary' : 'trash');
+  });
+  elements.trashView.addEventListener('click', (event) => {
+    const restore = event.target.closest('[data-trash-restore]');
+    if (restore) {
+      void restoreTrashFromView(restore.dataset.trashRestore);
+      return;
+    }
+    if (event.target.closest('[data-trash-refresh]')) void loadTrashView({ showLoading: false });
+  });
+  elements.calendarView.addEventListener('click', (event) => {
+    const navigation = event.target.closest('[data-calendar-nav]');
+    if (navigation) {
+      state.calendarYear += Number(navigation.dataset.calendarNav);
+      renderCalendar({ resetScroll: true });
+      return;
+    }
+    const day = event.target.closest('[data-calendar-date]');
+    if (!day) return;
+    const date = day.dataset.calendarDate;
+    if (entryForDate(date)) {
+      void openTimelineDate(date);
+      return;
+    }
+    day.disabled = true;
+    void createEntry(date);
+  });
+  elements.wanderView.addEventListener('click', (event) => {
+    const shuffle = event.target.closest('[data-wander-shuffle]');
+    if (shuffle) {
+      shuffleWanderDeck();
+      return;
+    }
+    const move = event.target.closest('[data-wander-move]');
+    if (move) {
+      moveWanderDeck(move.dataset.wanderName, Number(move.dataset.wanderMove));
+      return;
+    }
+    const open = event.target.closest('[data-wander-open]');
+    if (open) void openTimelineDate(open.dataset.wanderOpen);
+  });
+  elements.wanderView.addEventListener('keydown', (event) => {
+    const deck = event.target.closest('[data-wander-deck]');
+    if (!deck || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    moveWanderDeck(deck.dataset.wanderDeck, event.key === 'ArrowRight' ? 1 : -1);
+  });
+  elements.wanderView.addEventListener('pointerdown', (event) => {
+    const deck = event.target.closest('[data-wander-deck]');
+    if (!deck || event.button !== 0 || event.target.closest('button, a, input, textarea, select')) return;
+    wanderPointer = { id: event.pointerId, name: deck.dataset.wanderDeck, x: event.clientX };
+    deck.setPointerCapture?.(event.pointerId);
+  });
+  elements.wanderView.addEventListener('pointerup', (event) => {
+    if (!wanderPointer || wanderPointer.id !== event.pointerId) return;
+    const movement = event.clientX - wanderPointer.x;
+    const name = wanderPointer.name;
+    wanderPointer = null;
+    if (Math.abs(movement) >= 48) moveWanderDeck(name, movement < 0 ? 1 : -1);
+  });
+  elements.wanderView.addEventListener('pointercancel', () => { wanderPointer = null; });
+  elements.wanderView.addEventListener('wheel', (event) => {
+    const deck = event.target.closest('[data-wander-deck]');
+    if (!deck || Math.abs(event.deltaX) < 28 || Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
+    event.preventDefault();
+    moveWanderDeck(deck.dataset.wanderDeck, event.deltaX > 0 ? 1 : -1);
+  }, { passive: false });
   elements.yearJumpButton.addEventListener('click', () => elements.yearDialog.showModal());
   elements.closeYearButton.addEventListener('click', () => elements.yearDialog.close());
   elements.yearDialogList.addEventListener('click', (event) => {
     const button = event.target.closest('[data-jump-year]');
     if (!button) return;
     const year = button.dataset.jumpYear;
-    const targetMonth = entriesForActiveView().find((entry) => entry.date.startsWith(`${year}-`))?.date.slice(0, 7);
-    if (targetMonth) jumpToTimelineMonth(targetMonth);
+    if (state.activeView === 'calendar') {
+      state.calendarYear = Number(year);
+      renderCalendar({ resetScroll: true });
+    } else if (state.activeView === 'wander') {
+      void setActiveView('diary').then(() => {
+        const targetMonth = state.entries.find((entry) => entry.date.startsWith(`${year}-`))?.date.slice(0, 7);
+        if (targetMonth) jumpToTimelineMonth(targetMonth);
+      });
+    } else {
+      const targetMonth = entriesForActiveView().find((entry) => entry.date.startsWith(`${year}-`))?.date.slice(0, 7);
+      if (targetMonth) jumpToTimelineMonth(targetMonth);
+    }
     elements.yearDialog.close();
     closeSidebar();
   });
@@ -1718,6 +2422,7 @@ function bindEvents() {
     elements.quickNavList.querySelectorAll('.quick-month').forEach((item) => item.classList.toggle('active', item.dataset.jump === month));
   });
   elements.timelineView.addEventListener('scroll', handleVirtualTimelineScroll, { passive: true });
+  elements.timelineView.addEventListener('wheel', clearTimelineEntryFocus, { passive: true });
   elements.timelineView.addEventListener('click', (event) => {
     const button = event.target.closest('[data-action]');
     if (!button) return;
@@ -1772,6 +2477,9 @@ function bindEvents() {
       return;
     }
     const command = event.ctrlKey || event.metaKey;
+    if (state.timelineFocusDate && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {
+      clearTimelineEntryFocus();
+    }
     if (command && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       openSidebar();
@@ -1791,8 +2499,14 @@ function bindEvents() {
   });
   window.addEventListener('resize', () => {
     if (elements.imageDialog.open) layoutImagePreview();
+    if (state.timelineFocusDate) {
+      scheduleTimelineEntryCenter();
+      return;
+    }
+    if (state.activeView === 'calendar' || state.activeView === 'wander' || state.activeView === 'trash') return;
     clearTimeout(timelineResizeTimer);
     timelineResizeTimer = setTimeout(() => {
+      if (state.activeView === 'calendar' || state.activeView === 'wander' || state.activeView === 'trash') return;
       if (!state.timelineGroups.length) return;
       state.measuredMonthHeights.clear();
       renderTimeline({ preserveScroll: true });
@@ -1806,9 +2520,11 @@ async function initialize() {
   try {
     const config = await dataSource.getConfig();
     state.zoom = Number(config.zoom) || 110;
+    state.darkMode = config.darkMode === true;
     state.showNavigator = config.showNavigator === true;
     state.directoryPath = config.directoryPath || '';
     updateZoomDisplay(state.zoom);
+    applyDarkMode();
     applyNavigatorVisibility();
     const status = await dataSource.status();
     if (status.selected) {

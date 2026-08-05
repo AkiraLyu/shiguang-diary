@@ -1,7 +1,8 @@
 import { createServer } from 'node:http';
-import { readFile, readdir, mkdir, rename, writeFile } from 'node:fs/promises';
+import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { listTrashEntries, moveEntryToTrash, restoreTrashEntry } from './electron/trash-store.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = join(ROOT, 'public');
@@ -16,6 +17,13 @@ const YEAR_PATTERN = /^\d{4}$/;
 const SAFE_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif']);
 const searchTextCache = new Map();
 let searchTextCacheSize = 0;
+let trashMutationChain = Promise.resolve();
+
+function queueTrashMutation(task) {
+  const result = trashMutationChain.catch(() => undefined).then(task);
+  trashMutationChain = result.catch(() => undefined);
+  return result;
+}
 
 function cachedSearchText(date) {
   const cached = searchTextCache.get(date);
@@ -290,6 +298,25 @@ async function handleApi(request, response, url) {
     return true;
   }
 
+  if (url.pathname === '/api/trash' && request.method === 'GET') {
+    sendJson(response, 200, { entries: await listTrashEntries(DIARY_ROOT) });
+    return true;
+  }
+
+  const restoreMatch = /^\/api\/trash\/([^/]+)\/restore$/.exec(url.pathname);
+  if (restoreMatch && request.method === 'POST') {
+    const id = decodeURIComponent(restoreMatch[1]);
+    try {
+      const result = await queueTrashMutation(() => restoreTrashEntry(DIARY_ROOT, id));
+      sendJson(response, 200, result);
+    } catch (error) {
+      if (error.code === 'ENOENT') sendError(response, 404, '回收文件不存在');
+      else if (error.status === 409) sendError(response, 409, error.message);
+      else throw error;
+    }
+    return true;
+  }
+
   const match = /^\/api\/entries\/(\d{4}-\d{2}-\d{2})$/.exec(url.pathname);
   if (!match) return false;
   const date = match[1];
@@ -321,13 +348,10 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === 'DELETE') {
-    const trashDirectory = join(ROOT, '.diary-trash', date.slice(0, 4));
-    const trashPath = join(trashDirectory, `${date}-${Date.now()}.md`);
     try {
-      await mkdir(trashDirectory, { recursive: true });
-      await rename(filePath, trashPath);
+      const result = await queueTrashMutation(() => moveEntryToTrash(DIARY_ROOT, date));
       deleteCachedSearchText(date);
-      sendJson(response, 200, { date, deleted: true, recoverable: true });
+      sendJson(response, 200, result);
     } catch (error) {
       if (error.code === 'ENOENT') sendError(response, 404, '日记不存在');
       else throw error;

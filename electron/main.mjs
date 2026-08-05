@@ -1,7 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, protocol, shell } from 'electron';
 import { readFile, readdir, mkdir, rename, stat, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { copyImageIntoDiary, IMPORTABLE_IMAGE_EXTENSIONS } from './media-import.mjs';
+import { listTrashEntries, moveEntryToTrash, restoreTrashEntry } from './trash-store.mjs';
 
 if (process.platform === 'linux') app.commandLine.appendSwitch('xdg-portal-required');
 protocol.registerSchemesAsPrivileged([{
@@ -23,7 +25,7 @@ const IMAGE_TYPES = new Map([
   ['.webp', 'image/webp'],
   ['.avif', 'image/avif']
 ]);
-const DEFAULT_CONFIG = Object.freeze({ diaryRoot: null, zoom: 110, showNavigator: false });
+const DEFAULT_CONFIG = Object.freeze({ diaryRoot: null, zoom: 110, showNavigator: false, darkMode: false });
 
 let diaryRoot = null;
 let appConfig = { ...DEFAULT_CONFIG };
@@ -32,6 +34,13 @@ const searchTextCache = new Map();
 const searchTextRequests = new Map();
 let searchTextCacheSize = 0;
 let diaryGeneration = 0;
+let trashMutationChain = Promise.resolve();
+
+function queueTrashMutation(task) {
+  const request = trashMutationChain.catch(() => undefined).then(task);
+  trashMutationChain = request.catch(() => undefined);
+  return request;
+}
 
 function cachedSearchText(date) {
   const cached = searchTextCache.get(date);
@@ -79,7 +88,8 @@ function normalizeConfig(value = {}) {
   return {
     diaryRoot: typeof value.diaryRoot === 'string' && value.diaryRoot ? value.diaryRoot : null,
     zoom: Number.isFinite(zoom) ? Math.min(150, Math.max(80, Math.round(zoom / 5) * 5)) : 110,
-    showNavigator: typeof value.showNavigator === 'boolean' ? value.showNavigator : false
+    showNavigator: typeof value.showNavigator === 'boolean' ? value.showNavigator : false,
+    darkMode: typeof value.darkMode === 'boolean' ? value.darkMode : false
   };
 }
 
@@ -282,7 +292,7 @@ function createWindow() {
     height: 780,
     minWidth: 720,
     minHeight: 560,
-    backgroundColor: '#f8f7fb',
+    backgroundColor: appConfig.darkMode ? '#141217' : '#f8f7fb',
     titleBarStyle: 'hiddenInset',
     autoHideMenuBar: true,
     show: false,
@@ -327,7 +337,8 @@ ipcMain.handle('diary:get-status', () => ({ selected: Boolean(diaryRoot), path: 
 ipcMain.handle('diary:get-config', () => ({
   directoryPath: diaryRoot,
   zoom: appConfig.zoom,
-  showNavigator: appConfig.showNavigator
+  showNavigator: appConfig.showNavigator,
+  darkMode: appConfig.darkMode
 }));
 
 ipcMain.handle('diary:update-config', async (event, patch) => {
@@ -340,13 +351,38 @@ ipcMain.handle('diary:update-config', async (event, patch) => {
   if (patch && Object.hasOwn(patch, 'showNavigator')) {
     appConfig.showNavigator = Boolean(patch.showNavigator);
   }
+  if (patch && Object.hasOwn(patch, 'darkMode')) {
+    appConfig.darkMode = Boolean(patch.darkMode);
+    nativeTheme.themeSource = appConfig.darkMode ? 'dark' : 'light';
+  }
   await saveConfig();
-  return { zoom: appConfig.zoom, showNavigator: appConfig.showNavigator };
+  return { zoom: appConfig.zoom, showNavigator: appConfig.showNavigator, darkMode: appConfig.darkMode };
 });
 
 ipcMain.handle('diary:list', async () => ({ path: requireRoot(), entries: await listEntries() }));
 
 ipcMain.handle('diary:list-images', async () => listImageEntries());
+
+ipcMain.handle('diary:list-trash', async () => listTrashEntries(requireRoot()));
+
+ipcMain.handle('diary:import-image', async (event, date) => {
+  if (!isValidDate(date)) throw new Error('日期无效');
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  const result = await dialog.showOpenDialog(owner, {
+    title: '选择要插入的图片',
+    buttonLabel: '复制并插入',
+    properties: ['openFile'],
+    filters: [{ name: '图片', extensions: [...IMPORTABLE_IMAGE_EXTENSIONS] }]
+  });
+  if (result.canceled || !result.filePaths[0]) return { canceled: true };
+  const imported = await copyImageIntoDiary({
+    diaryRoot: requireRoot(),
+    date,
+    sourcePath: result.filePaths[0],
+    maxSize: MAX_IMAGE_SIZE
+  });
+  return { canceled: false, ...imported };
+});
 
 ipcMain.handle('diary:read', async (_event, date) => {
   const content = await readFile(entryPath(date), 'utf8');
@@ -375,10 +411,16 @@ ipcMain.handle('diary:write', async (_event, date, content) => {
 });
 
 ipcMain.handle('diary:delete', async (_event, date) => {
-  const target = entryPath(date);
-  await shell.trashItem(target);
+  if (!isValidDate(date)) throw new Error('日期无效');
+  const root = requireRoot();
+  const result = await queueTrashMutation(() => moveEntryToTrash(root, date));
   deleteCachedSearchText(date);
-  return { deleted: true, recoverable: true };
+  return result;
+});
+
+ipcMain.handle('diary:restore-trash', async (_event, id) => {
+  const root = requireRoot();
+  return queueTrashMutation(() => restoreTrashEntry(root, id));
 });
 
 ipcMain.handle('diary:search', async (_event, query) => {
@@ -400,6 +442,7 @@ ipcMain.handle('diary:open-directory', async () => {
 
 app.whenReady().then(async () => {
   await loadConfig();
+  nativeTheme.themeSource = appConfig.darkMode ? 'dark' : 'light';
   protocol.handle('diary-image', handleDiaryImageRequest);
   createWindow();
   app.on('activate', () => {
