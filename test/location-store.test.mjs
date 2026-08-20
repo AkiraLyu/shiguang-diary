@@ -67,6 +67,9 @@ test('location coordinates follow diary entries through trash and restore', asyn
     assert.equal(store.restoreFromTrash('2026-08-10.2.md', '2026-08-10'), true);
     assert.equal(store.get('2026-08-10').poiId, 'B000A');
     assert.equal(store.restoreFromTrash('missing.md', '2026-08-10'), false);
+    assert.equal(store.moveToTrash('2026-08-10', '2026-08-10.3.md'), true);
+    assert.equal(store.removeTrashEntries(['2026-08-10.3.md', '2026-08-10.3.md']), 1);
+    assert.equal(store.restoreFromTrash('2026-08-10.3.md', '2026-08-10'), false);
   });
 });
 

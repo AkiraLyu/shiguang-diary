@@ -2413,7 +2413,7 @@ button:disabled {
 
 .trash-hero {
   display: grid;
-  grid-template-columns: 56px minmax(0, 1fr) 44px;
+  grid-template-columns: 56px minmax(0, 1fr) auto;
   align-items: center;
   gap: 16px;
   min-height: 104px;
@@ -2464,25 +2464,61 @@ button:disabled {
   font-weight: 500;
 }
 
-.trash-hero > button {
-  display: grid;
-  width: 44px;
-  height: 44px;
-  place-items: center;
+.trash-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.trash-hero-actions button {
+  min-height: 44px;
   border: 0;
-  border-radius: 50%;
   color: var(--on-primary-container);
   background: transparent;
   cursor: pointer;
   transition: background 150ms ease, transform 150ms ease;
 }
 
-.trash-hero > button:hover {
+.trash-refresh-button {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border-radius: 50%;
+}
+
+.trash-hero-actions button:hover:not(:disabled) {
   background: color-mix(in srgb, var(--on-primary-container) 10%, transparent);
 }
 
-.trash-hero > button:active {
+.trash-refresh-button:active:not(:disabled) {
   transform: rotate(-25deg) scale(0.94);
+}
+
+.trash-hero-actions .trash-empty-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 13px;
+  border-radius: 22px;
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.trash-hero-actions .trash-empty-trigger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 11%, transparent);
+}
+
+.trash-hero-actions button:disabled {
+  cursor: default;
+  opacity: 0.38;
+}
+
+.trash-hero-actions svg {
+  width: 19px;
+  height: 19px;
 }
 
 .trash-grid {
@@ -2494,7 +2530,7 @@ button:disabled {
 
 .trash-card {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
   min-height: 96px;
@@ -2509,21 +2545,6 @@ button:disabled {
   border-color: color-mix(in srgb, var(--primary) 48%, var(--outline-variant));
   background: var(--surface-card);
   transform: translateY(-1px);
-}
-
-.trash-card-icon {
-  display: grid;
-  width: 44px;
-  height: 44px;
-  place-items: center;
-  border-radius: 14px;
-  color: var(--primary);
-  background: var(--primary-soft);
-}
-
-.trash-card-icon svg {
-  width: 21px;
-  height: 21px;
 }
 
 .trash-card-copy {
@@ -2561,6 +2582,13 @@ button:disabled {
   font-weight: 500;
 }
 
+.trash-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.trash-delete-button,
 .trash-restore-button {
   display: flex;
   min-height: 40px;
@@ -2578,14 +2606,26 @@ button:disabled {
   transition: background 150ms ease, transform 150ms ease;
 }
 
+.trash-delete-button {
+  padding: 0 11px;
+  color: var(--danger);
+  background: transparent;
+}
+
+.trash-delete-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 11%, transparent);
+}
+
 .trash-restore-button:hover:not(:disabled) {
   background: color-mix(in srgb, var(--primary-container) 86%, var(--primary));
 }
 
+.trash-delete-button:active:not(:disabled),
 .trash-restore-button:active:not(:disabled) {
   transform: scale(0.97);
 }
 
+.trash-delete-button svg,
 .trash-restore-button svg {
   width: 17px;
   height: 17px;
@@ -6278,10 +6318,15 @@ button:disabled {
   }
 
   .trash-hero {
-    grid-template-columns: 48px minmax(0, 1fr) 40px;
+    grid-template-columns: 48px minmax(0, 1fr);
     gap: 11px;
     padding: 16px;
     border-radius: 22px;
+  }
+
+  .trash-hero-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
   }
 
   .trash-hero-icon {
@@ -6291,18 +6336,17 @@ button:disabled {
   }
 
   .trash-card {
-    grid-template-columns: 40px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     padding: 14px;
     border-radius: 20px;
   }
 
-  .trash-card-icon {
-    width: 40px;
-    height: 40px;
+  .trash-card-actions {
+    grid-column: 1 / -1;
   }
 
   .trash-restore-button {
-    grid-column: 1 / -1;
+    flex: 1;
   }
 
   .calendar-year-toolbar {

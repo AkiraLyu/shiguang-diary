@@ -34,7 +34,13 @@ import {
   normalizeSavedLocation
 } from './location-store.mjs';
 import { copyImageIntoDiary, IMPORTABLE_IMAGE_EXTENSIONS } from './media-import.mjs';
-import { listTrashEntries, moveEntryToTrash, restoreTrashEntry } from './trash-store.mjs';
+import {
+  deleteTrashEntry,
+  emptyTrashEntries,
+  listTrashEntries,
+  moveEntryToTrash,
+  restoreTrashEntry
+} from './trash-store.mjs';
 import {
   captureWindowState,
   DEFAULT_WINDOW_STATE,
@@ -274,6 +280,15 @@ function queueTrashMutation(task) {
   const request = trashMutationChain.catch(() => undefined).then(task);
   trashMutationChain = request.catch(() => undefined);
   return request;
+}
+
+function removeTrashLocations(root, ids) {
+  if (diaryRoot !== root) return;
+  try {
+    optionalLocationStore()?.removeTrashEntries(ids);
+  } catch (error) {
+    console.error('Failed to clear trashed diary locations:', error);
+  }
 }
 
 function resetSearchCache() {
@@ -721,6 +736,24 @@ ipcMain.handle('diary:list', async () => ({ path: requireRoot(), entries: await 
 ipcMain.handle('diary:list-images', async () => listImageEntries());
 
 ipcMain.handle('diary:list-trash', async () => listTrashEntries(requireRoot()));
+
+ipcMain.handle('diary:empty-trash', async () => {
+  const root = requireRoot();
+  return queueTrashMutation(async () => {
+    const result = await emptyTrashEntries(root);
+    removeTrashLocations(root, result.ids);
+    return result;
+  });
+});
+
+ipcMain.handle('diary:delete-trash', async (_event, id) => {
+  const root = requireRoot();
+  return queueTrashMutation(async () => {
+    const result = await deleteTrashEntry(root, id);
+    removeTrashLocations(root, [result.id]);
+    return result;
+  });
+});
 
 ipcMain.handle('diary:analysis-insights', async (_event, options) => (
   requireAnalysisService().insights(analysisOptions(options))

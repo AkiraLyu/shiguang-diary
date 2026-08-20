@@ -205,6 +205,20 @@
       </form>
     </dialog>
 
+    <dialog class="delete-dialog" id="trashDeleteDialog">
+      <form id="trashDeleteForm">
+        <div class="delete-title">
+          <div class="delete-icon"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></svg></div>
+          <h2 id="trashDeleteTitle">永久删除？</h2>
+        </div>
+        <p><span id="trashDeleteSubject"></span> 将被永久删除，此操作无法撤销。</p>
+        <div class="dialog-actions">
+          <button class="text-button" id="cancelTrashDeleteButton" type="button">取消</button>
+          <button class="danger-button" type="submit">永久删除</button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog class="settings-dialog" id="settingsDialog">
       <div class="settings-header">
         <div><small>偏好设置</small><h2>设置</h2></div>

@@ -54,6 +54,9 @@ const state = {
   analysisEndDate: '',
   trashEntries: [],
   restoringTrashId: null,
+  deletingTrashId: null,
+  emptyingTrash: false,
+  pendingTrashDelete: null,
   viewRequest: 0,
   galleryIndexLoaded: false,
   galleryLoadPromise: null,
@@ -208,6 +211,11 @@ const elements = {
   deleteForm: document.querySelector('#deleteForm'),
   deleteDateText: document.querySelector('#deleteDateText'),
   cancelDeleteButton: document.querySelector('#cancelDeleteButton'),
+  trashDeleteDialog: document.querySelector('#trashDeleteDialog'),
+  trashDeleteForm: document.querySelector('#trashDeleteForm'),
+  trashDeleteTitle: document.querySelector('#trashDeleteTitle'),
+  trashDeleteSubject: document.querySelector('#trashDeleteSubject'),
+  cancelTrashDeleteButton: document.querySelector('#cancelTrashDeleteButton'),
   snackbar: document.querySelector('#snackbar')
 };
 
@@ -358,6 +366,12 @@ const dataSource = desktop ? {
   async listTrash() {
     return desktop.listTrash();
   },
+  async emptyTrash() {
+    return desktop.emptyTrash();
+  },
+  async deleteTrash(id) {
+    return desktop.deleteTrash(id);
+  },
   async getAnalysisInsights(options) {
     return desktop.getAnalysisInsights(options);
   },
@@ -453,6 +467,12 @@ const dataSource = desktop ? {
   async listTrash() {
     const data = await fetchJson('/api/trash');
     return data.entries;
+  },
+  async emptyTrash() {
+    return fetchJson('/api/trash', { method: 'DELETE' });
+  },
+  async deleteTrash(id) {
+    return fetchJson(`/api/trash/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
   async getAnalysisInsights(options = {}) {
     const query = new URLSearchParams();
@@ -1417,20 +1437,31 @@ function trashDeletedAtLabel(value) {
   return Number.isNaN(deletedAt.getTime()) ? '回收时间未知' : `回收于 ${dateFormatters.deletedAt.format(deletedAt)}`;
 }
 
+function trashIsBusy() {
+  return Boolean(state.restoringTrashId || state.deletingTrashId || state.emptyingTrash);
+}
+
 function trashCardHtml(entry) {
   const date = dateFromKey(entry.date);
   const restoring = state.restoringTrashId === entry.id;
+  const deleting = state.deletingTrashId === entry.id;
+  const busy = trashIsBusy();
   const duplicateLabel = entry.sequence ? `<span class="trash-version">同日版本 ${entry.sequence + 1}</span>` : '';
   return `<article class="trash-card" data-trash-id="${escapeHtml(entry.id)}">
-    <div class="trash-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></svg></div>
     <div class="trash-card-copy">
       <div class="trash-card-title"><strong>${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日</strong>${duplicateLabel}</div>
       <span>${dateFormatters.weekday.format(date)} · ${trashDeletedAtLabel(entry.deletedAt)}</span>
     </div>
-    <button class="trash-restore-button" type="button" data-trash-restore="${escapeHtml(entry.id)}"${restoring ? ' disabled' : ''}>
-      <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6M4 4v4.6h4.6"/></svg>
-      ${restoring ? '正在恢复' : '恢复日记'}
-    </button>
+    <div class="trash-card-actions">
+      <button class="trash-delete-button" type="button" data-trash-delete="${escapeHtml(entry.id)}"${busy ? ' disabled' : ''}>
+        <svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></svg>
+        ${deleting ? '正在删除' : '删除'}
+      </button>
+      <button class="trash-restore-button" type="button" data-trash-restore="${escapeHtml(entry.id)}"${busy ? ' disabled' : ''}>
+        <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6M4 4v4.6h4.6"/></svg>
+        ${restoring ? '正在恢复' : '恢复'}
+      </button>
+    </div>
   </article>`;
 }
 
@@ -1470,8 +1501,14 @@ function renderTrash() {
   elements.trashView.innerHTML = `<div class="trash-inner">
     <header class="trash-hero">
       <span class="trash-hero-icon"><svg viewBox="0 0 24 24"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></svg></span>
-      <div><h2>已回收的日记</h2><p>文件保存在当前日记库的 <code>.Trash</code> 文件夹中，可随时恢复。</p></div>
-      <button type="button" data-trash-refresh aria-label="刷新回收内容" title="刷新"><svg viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5M18.5 9A7 7 0 0 0 6.2 6.2L4 8M5.5 15A7 7 0 0 0 17.8 17.8L20 16"/></svg></button>
+      <div><h2>已回收的日记</h2><p>文件保存在当前日记库的 <code>.Trash</code> 文件夹中；清空后无法恢复。</p></div>
+      <div class="trash-hero-actions">
+        <button class="trash-empty-trigger" type="button" data-trash-empty${state.trashEntries.length && !trashIsBusy() ? '' : ' disabled'}>
+          <svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></svg>
+          <span>${state.emptyingTrash ? '正在清空' : '清空'}</span>
+        </button>
+        <button class="trash-refresh-button" type="button" data-trash-refresh aria-label="刷新回收内容" title="刷新"${trashIsBusy() ? ' disabled' : ''}><svg viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5M18.5 9A7 7 0 0 0 6.2 6.2L4 8M5.5 15A7 7 0 0 0 17.8 17.8L20 16"/></svg></button>
+      </div>
     </header>
     ${content}
   </div>`;
@@ -1498,7 +1535,7 @@ async function loadTrashView({ showLoading = true } = {}) {
 }
 
 async function restoreTrashFromView(id) {
-  if (!id || state.restoringTrashId) return;
+  if (!id || trashIsBusy()) return;
   state.restoringTrashId = id;
   renderTrash();
   try {
@@ -1516,6 +1553,74 @@ async function restoreTrashFromView(id) {
     showSnackbar(`恢复失败：${error.message}`);
   } finally {
     state.restoringTrashId = null;
+    if (state.activeView === 'trash') renderTrash();
+  }
+}
+
+function openTrashDeleteDialog(request, title, subject) {
+  if (elements.trashDeleteDialog.open) return;
+  state.pendingTrashDelete = request;
+  elements.trashDeleteTitle.textContent = title;
+  elements.trashDeleteSubject.textContent = subject;
+  elements.trashDeleteDialog.showModal();
+}
+
+function requestEmptyTrash() {
+  if (!state.trashEntries.length || trashIsBusy()) return;
+  openTrashDeleteDialog(
+    { type: 'all' },
+    '清空回收站？',
+    `${state.trashEntries.length} 篇已回收日记`
+  );
+}
+
+function requestDeleteTrashFromView(id) {
+  if (!id || trashIsBusy()) return;
+  const entry = state.trashEntries.find((item) => item.id === id);
+  if (!entry) return;
+  const date = dateFromKey(entry.date);
+  const version = entry.sequence ? `（同日版本 ${entry.sequence + 1}）` : '';
+  openTrashDeleteDialog(
+    { type: 'entry', id: entry.id },
+    '永久删除这篇日记？',
+    `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日${version}`
+  );
+}
+
+async function confirmTrashDelete() {
+  const request = state.pendingTrashDelete;
+  if (!request || trashIsBusy()) return;
+  if (request.type === 'all' && !state.trashEntries.length) return;
+  if (request.type === 'entry' && !state.trashEntries.some((entry) => entry.id === request.id)) return;
+  state.emptyingTrash = request.type === 'all';
+  state.deletingTrashId = request.type === 'entry' ? request.id : null;
+  const submitButton = elements.trashDeleteForm.querySelector('[type="submit"]');
+  submitButton.disabled = true;
+  elements.cancelTrashDeleteButton.disabled = true;
+  submitButton.textContent = '正在删除';
+  if (state.activeView === 'trash') renderTrash();
+  try {
+    if (request.type === 'all') {
+      const result = await dataSource.emptyTrash();
+      state.trashEntries = [];
+      showSnackbar(result.deletedCount ? `已永久删除 ${result.deletedCount} 篇日记` : '回收站已经为空');
+    } else {
+      await dataSource.deleteTrash(request.id);
+      state.trashEntries = state.trashEntries.filter((entry) => entry.id !== request.id);
+      showSnackbar('已永久删除这篇日记');
+    }
+    elements.trashDeleteDialog.close();
+  } catch (error) {
+    elements.trashDeleteDialog.close();
+    showSnackbar(`${request.type === 'all' ? '清空' : '删除'}失败：${error.message}`);
+    if (state.activeView === 'trash') await loadTrashView({ showLoading: false });
+  } finally {
+    state.emptyingTrash = false;
+    state.deletingTrashId = null;
+    state.pendingTrashDelete = null;
+    submitButton.disabled = false;
+    elements.cancelTrashDeleteButton.disabled = false;
+    submitButton.textContent = '永久删除';
     if (state.activeView === 'trash') renderTrash();
   }
 }
@@ -3778,6 +3883,15 @@ function bindEvents() {
       void restoreTrashFromView(restore.dataset.trashRestore);
       return;
     }
+    const remove = event.target.closest('[data-trash-delete]');
+    if (remove) {
+      requestDeleteTrashFromView(remove.dataset.trashDelete);
+      return;
+    }
+    if (event.target.closest('[data-trash-empty]')) {
+      requestEmptyTrash();
+      return;
+    }
     if (event.target.closest('[data-trash-refresh]')) void loadTrashView({ showLoading: false });
   });
   elements.analysisView.addEventListener('submit', (event) => {
@@ -3949,6 +4063,17 @@ function bindEvents() {
   });
   elements.deleteDialog.addEventListener('close', () => {
     if (!elements.deleteDialog.open) state.pendingDeleteDate = null;
+  });
+  elements.cancelTrashDeleteButton.addEventListener('click', () => elements.trashDeleteDialog.close());
+  elements.trashDeleteForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void confirmTrashDelete();
+  });
+  elements.trashDeleteDialog.addEventListener('cancel', (event) => {
+    if (trashIsBusy()) event.preventDefault();
+  });
+  elements.trashDeleteDialog.addEventListener('close', () => {
+    if (!trashIsBusy()) state.pendingTrashDelete = null;
   });
   elements.previousImageButton.addEventListener('click', () => switchPreviewImage(-1));
   elements.nextImageButton.addEventListener('click', () => switchPreviewImage(1));

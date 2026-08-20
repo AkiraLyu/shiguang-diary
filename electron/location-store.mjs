@@ -402,6 +402,23 @@ export class DiaryLocationStore {
     }
   }
 
+  removeTrashEntries(ids) {
+    if (!Array.isArray(ids)) throw new TypeError('回收地点列表无效');
+    const uniqueIds = [...new Set(ids.filter((id) => typeof id === 'string' && id))];
+    if (!uniqueIds.length) return 0;
+    const remove = this.database.prepare('DELETE FROM trashed_entry_locations WHERE trash_id = ?');
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      let removed = 0;
+      for (const id of uniqueIds) removed += remove.run(id).changes;
+      this.database.exec('COMMIT');
+      return removed;
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   getMigrationExclusions() {
     return this.database.prepare(`
       SELECT entry_date AS date, source_label AS sourceLabel, source_key AS sourceKey, skipped_at AS skippedAt

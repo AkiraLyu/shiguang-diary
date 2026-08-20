@@ -17,7 +17,13 @@ import {
   resolveDiaryImagePath,
   writeFileAtomically
 } from './electron/diary-files.mjs';
-import { listTrashEntries, moveEntryToTrash, restoreTrashEntry } from './electron/trash-store.mjs';
+import {
+  deleteTrashEntry,
+  emptyTrashEntries,
+  listTrashEntries,
+  moveEntryToTrash,
+  restoreTrashEntry
+} from './electron/trash-store.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = join(ROOT, 'public');
@@ -199,6 +205,24 @@ async function handleApi(request, response, url) {
 
   if (url.pathname === '/api/trash' && request.method === 'GET') {
     sendJson(response, 200, { entries: await listTrashEntries(DIARY_ROOT) });
+    return true;
+  }
+
+  if (url.pathname === '/api/trash' && request.method === 'DELETE') {
+    sendJson(response, 200, await queueTrashMutation(() => emptyTrashEntries(DIARY_ROOT)));
+    return true;
+  }
+
+  const deleteTrashMatch = /^\/api\/trash\/([^/]+)$/.exec(url.pathname);
+  if (deleteTrashMatch && request.method === 'DELETE') {
+    const id = decodeURIComponent(deleteTrashMatch[1]);
+    try {
+      const result = await queueTrashMutation(() => deleteTrashEntry(DIARY_ROOT, id));
+      sendJson(response, 200, result);
+    } catch (error) {
+      if (error.code === 'ENOENT') sendError(response, 404, error.message);
+      else throw error;
+    }
     return true;
   }
 

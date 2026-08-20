@@ -158,23 +158,41 @@ test('wander view provides looping stacked cards for random and whole-month memo
   assert.match(styles, /\.wander-deck\.is-sliding-next \.wander-card\.is-current\s*{/);
 });
 
-test('recycle view lists and restores diaries stored in the library .Trash', async () => {
-  const [script, html, styles, main, preload] = await Promise.all([
+test('recycle view restores and permanently deletes one or all managed diary files', async () => {
+  const [script, html, styles, main, preload, server] = await Promise.all([
     readFile(join(root, 'public', 'app.js'), 'utf8'),
     readFile(join(root, 'public', 'index.html'), 'utf8'),
     readFile(join(root, 'public', 'styles.css'), 'utf8'),
     readFile(join(root, 'electron', 'main.mjs'), 'utf8'),
-    readFile(join(root, 'electron', 'preload.cjs'), 'utf8')
+    readFile(join(root, 'electron', 'preload.cjs'), 'utf8'),
+    readFile(join(root, 'server.mjs'), 'utf8')
   ]);
   assert.match(html, /class="year-jump-button trash-button" id="trashButton"/);
   assert.match(html, /class="trash-view hidden" id="trashView"/);
   assert.match(script, /function renderTrash\(\)/);
   assert.match(script, /dataSource\.restoreTrash\(id\)/);
+  assert.match(script, /dataSource\.emptyTrash\(\)/);
+  assert.match(script, /dataSource\.deleteTrash\(request\.id\)/);
+  assert.match(script, /function requestEmptyTrash\(\)/);
+  assert.match(script, /function requestDeleteTrashFromView\(id\)/);
+  assert.match(script, /data-trash-delete=/);
+  assert.doesNotMatch(script, /class="trash-card-icon"/);
+  assert.match(script, /restoring \? '正在恢复' : '恢复'/);
+  assert.match(html, /id="trashDeleteDialog"/);
+  assert.match(html, /将被永久删除，此操作无法撤销/);
   assert.match(script, /日记已移入日记库的 \.Trash/);
   assert.match(styles, /\.trash-grid\s*{/);
   assert.match(main, /moveEntryToTrash\(root, date\)/);
+  assert.match(main, /emptyTrashEntries\(root\)/);
+  assert.match(main, /deleteTrashEntry\(root, id\)/);
+  assert.match(main, /removeTrashLocations\(root, result\.ids\)/);
+  assert.match(main, /removeTrashLocations\(root, \[result\.id\]\)/);
   assert.match(preload, /listTrash: \(\) => ipcRenderer\.invoke\('diary:list-trash'\)/);
   assert.match(preload, /restoreTrash: \(id\) => ipcRenderer\.invoke\('diary:restore-trash', id\)/);
+  assert.match(preload, /emptyTrash: \(\) => ipcRenderer\.invoke\('diary:empty-trash'\)/);
+  assert.match(preload, /deleteTrash: \(id\) => ipcRenderer\.invoke\('diary:delete-trash', id\)/);
+  assert.match(server, /url\.pathname === '\/api\/trash' && request\.method === 'DELETE'/);
+  assert.match(server, /deleteTrashEntry\(DIARY_ROOT, id\)/);
 });
 
 test('insights view uses the local SQLite analysis service without changing diary frontmatter', async () => {

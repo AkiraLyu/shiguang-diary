@@ -4,6 +4,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  deleteTrashEntry,
+  emptyTrashEntries,
   listTrashEntries,
   moveEntryToTrash,
   parseTrashId,
@@ -47,6 +49,28 @@ test('deleted diaries move into the library .Trash and restore without overwriti
     assert.equal(await readFile(activePath, 'utf8'), 'first');
     await assert.rejects(() => restoreTrashEntry(diaryRoot, second.id), /该日期已有日记/);
     assert.equal(await readFile(join(diaryRoot, '.Trash', second.id), 'utf8'), 'second');
+
+    const singleDate = '2026-08-06';
+    const singlePath = join(diaryRoot, '2026', `${singleDate}.md`);
+    await writeFile(singlePath, 'single', 'utf8');
+    const single = await moveEntryToTrash(diaryRoot, singleDate);
+    assert.deepEqual(await deleteTrashEntry(diaryRoot, single.id), {
+      id: single.id, date: singleDate, deleted: true
+    });
+    await assert.rejects(() => readFile(join(diaryRoot, '.Trash', single.id)), { code: 'ENOENT' });
+    await assert.rejects(() => deleteTrashEntry(diaryRoot, '../2026-08-06.md'), /回收文件无效/);
+    await assert.rejects(() => deleteTrashEntry(diaryRoot, single.id), /回收文件不存在/);
+
+    const invalidId = '2026-08-07.md';
+    await mkdir(join(diaryRoot, '.Trash', invalidId));
+    await assert.rejects(() => deleteTrashEntry(diaryRoot, invalidId), /回收文件无效/);
+    await assert.rejects(() => restoreTrashEntry(diaryRoot, invalidId), /回收文件无效/);
+
+    await writeFile(join(diaryRoot, '.Trash', 'keep.txt'), 'unmanaged', 'utf8');
+    const emptied = await emptyTrashEntries(diaryRoot);
+    assert.deepEqual(emptied, { deletedCount: 1, ids: [second.id] });
+    assert.deepEqual(await listTrashEntries(diaryRoot), []);
+    assert.equal(await readFile(join(diaryRoot, '.Trash', 'keep.txt'), 'utf8'), 'unmanaged');
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

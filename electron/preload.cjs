@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('diaryAPI', {
   listEntries: () => ipcRenderer.invoke('diary:list'),
   listImages: () => ipcRenderer.invoke('diary:list-images'),
   listTrash: () => ipcRenderer.invoke('diary:list-trash'),
+  emptyTrash: () => ipcRenderer.invoke('diary:empty-trash'),
+  deleteTrash: (id) => ipcRenderer.invoke('diary:delete-trash', id),
   getAnalysisInsights: (options) => ipcRenderer.invoke('diary:analysis-insights', options),
   reindexAnalysis: (options) => ipcRenderer.invoke('diary:analysis-reindex', options),
   onAnalysisProgress: (callback) => {
