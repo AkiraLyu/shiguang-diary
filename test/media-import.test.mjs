@@ -10,6 +10,8 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 test('media filenames are safe for Markdown links and preserve supported extensions', () => {
   assert.equal(safeMediaFilename('旅行 #1%.PNG'), '旅行 -1-.png');
   assert.equal(safeMediaFilename('<>.jpg'), '--.jpg');
+  assert.equal(safeMediaFilename('CON.png'), '_CON.png');
+  assert.equal(safeMediaFilename('lpt1.JPG'), '_lpt1.jpg');
 });
 
 test('image imports copy the source into the dated media directory without overwriting', async () => {

@@ -16,6 +16,10 @@ import {
 const SAVE_DELAY = 600;
 const VIRTUAL_MONTH_WINDOW = 5;
 const CONTENT_LOAD_CONCURRENCY = 6;
+const LOCATION_MAP_PAGE_SIZE = 10;
+const LOCATION_MAP_MARKERS = 'ABCDEFGHIJ';
+const BACKGROUND_TRANSPARENCY_MAX = 100;
+const BACKGROUND_TRANSPARENCY_STEP = 5;
 const desktop = window.diaryAPI || null;
 
 const state = {
@@ -55,6 +59,7 @@ const state = {
   galleryLoadPromise: null,
   galleryRequest: 0,
   zoom: 110,
+  backgroundTransparency: 0,
   darkMode: false,
   showNavigator: false,
   editingDate: null,
@@ -71,7 +76,40 @@ const state = {
   dirty: false,
   saveTimer: null,
   saveChain: Promise.resolve(),
-  searchRequest: 0
+  searchRequest: 0,
+  locationCandidates: [],
+  locationActiveIndex: -1,
+  locationSearchRequest: 0,
+  locationSearching: false,
+  locationMigration: null,
+  locationMigrationLoading: false,
+  locationMigrationMutating: false,
+  locationMigrationSourceKey: '',
+  locationMigrationCandidates: [],
+  locationMigrationSelectedIndex: -1,
+  locationMigrationSearching: false,
+  locationMigrationSearchRequest: 0,
+  locationMigrationQuery: '',
+  locationMigrationCity: '',
+  locationMigrationScope: 'all',
+  locationMigrationDate: '',
+  locationMigrationStartDate: '',
+  locationMigrationEndDate: '',
+  locationMigrationError: '',
+  locationMapPage: 0,
+  locationMapUrl: '',
+  locationMapLoading: false,
+  locationMapError: '',
+  locationMapRequest: 0,
+  amapKeyConfigured: false,
+  amapKeySource: 'none',
+  amapKeyMigrationPending: false,
+  passwordStore: 'auto',
+  passwordStoreApplied: 'auto',
+  passwordStoreRequiresRestart: false,
+  passwordStoreSupported: false,
+  keyringBackend: 'unknown',
+  keyringAvailable: false
 };
 
 const elements = {
@@ -82,6 +120,7 @@ const elements = {
   welcomeChooseButton: document.querySelector('#welcomeChooseButton'),
   newButton: document.querySelector('#newButton'),
   searchInput: document.querySelector('#searchInput'),
+  searchShortcut: document.querySelector('#searchShortcut'),
   viewTitle: document.querySelector('#viewTitle'),
   entryCount: document.querySelector('#entryCount'),
   yearJumpButton: document.querySelector('#yearJumpButton'),
@@ -112,6 +151,14 @@ const elements = {
   composeDateText: document.querySelector('#composeDateText'),
   composeWeatherInput: document.querySelector('#composeWeatherInput'),
   composeLocationInput: document.querySelector('#composeLocationInput'),
+  composeLocationSuggestions: document.querySelector('#composeLocationSuggestions'),
+  composeLocationMapButton: document.querySelector('#composeLocationMapButton'),
+  locationMigrationDialog: document.querySelector('#locationMigrationDialog'),
+  locationMigrationView: document.querySelector('#locationMigrationView'),
+  closeLocationMigrationButton: document.querySelector('#closeLocationMigrationButton'),
+  locationMapDialog: document.querySelector('#locationMapDialog'),
+  locationMapView: document.querySelector('#locationMapView'),
+  closeLocationMapButton: document.querySelector('#closeLocationMapButton'),
   composeEditor: document.querySelector('#composeEditor'),
   composeToolbar: document.querySelector('#composeToolbar'),
   importImageButton: document.querySelector('#importImageButton'),
@@ -130,9 +177,20 @@ const elements = {
   zoomOutput: document.querySelector('#zoomOutput'),
   zoomOutButton: document.querySelector('#zoomOutButton'),
   zoomInButton: document.querySelector('#zoomInButton'),
+  backgroundTransparencyInput: document.querySelector('#backgroundTransparencyInput'),
+  backgroundTransparencyOutput: document.querySelector('#backgroundTransparencyOutput'),
+  backgroundTransparencyDownButton: document.querySelector('#backgroundTransparencyDownButton'),
+  backgroundTransparencyUpButton: document.querySelector('#backgroundTransparencyUpButton'),
   darkModeToggle: document.querySelector('#darkModeToggle'),
   themeColorMeta: document.querySelector('#themeColorMeta'),
   navigatorToggle: document.querySelector('#navigatorToggle'),
+  passwordStoreField: document.querySelector('#passwordStoreField'),
+  passwordStoreSelect: document.querySelector('#passwordStoreSelect'),
+  passwordStoreStatus: document.querySelector('#passwordStoreStatus'),
+  amapKeyInput: document.querySelector('#amapKeyInput'),
+  amapKeyStatus: document.querySelector('#amapKeyStatus'),
+  saveAmapKeyButton: document.querySelector('#saveAmapKeyButton'),
+  clearAmapKeyButton: document.querySelector('#clearAmapKeyButton'),
   settingsDirectoryPath: document.querySelector('#settingsDirectoryPath'),
   settingsOpenFolderButton: document.querySelector('#settingsOpenFolderButton'),
   settingsChooseFolderButton: document.querySelector('#settingsChooseFolderButton'),
@@ -226,7 +284,9 @@ function parseEntry(date, content) {
 
 function normalizeEntry(entry) {
   if (typeof entry === 'string') entry = { date: entry };
-  if (entry.content !== undefined) return parseEntry(entry.date, entry.content);
+  if (entry.content !== undefined) {
+    return { ...parseEntry(entry.date, entry.content), savedLocation: entry.savedLocation || null };
+  }
   return {
     date: entry.date,
     content: undefined,
@@ -237,7 +297,8 @@ function normalizeEntry(entry) {
     },
     body: '',
     excerpt: entry.excerpt || '',
-    images: []
+    images: [],
+    savedLocation: entry.savedLocation || null
   };
 }
 
@@ -251,6 +312,16 @@ function entryForDate(date) {
 
 function cleanValue(value) {
   return String(value || '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+function normalizeLocationText(value) {
+  return cleanValue(value).normalize('NFKC').replace(/\s+/g, ' ');
+}
+
+function savedLocationMatchesText(savedLocation, value) {
+  if (!savedLocation) return false;
+  const expected = savedLocation.sourceKey || savedLocation.sourceLabel || savedLocation.displayName;
+  return normalizeLocationText(expected) === normalizeLocationText(value);
 }
 
 function serializeDraft(draft) {
@@ -302,8 +373,8 @@ const dataSource = desktop ? {
   async readImage(date, source) {
     return desktop.readImage(date, source);
   },
-  async writeEntry(date, content) {
-    return desktop.writeEntry(date, content);
+  async writeEntry(date, content, savedLocation) {
+    return desktop.writeEntry(date, content, savedLocation);
   },
   async deleteEntry(date) {
     return desktop.deleteEntry(date);
@@ -314,17 +385,53 @@ const dataSource = desktop ? {
   async searchEntries(query) {
     return desktop.searchEntries(query);
   },
+  async searchLocations(query) {
+    return desktop.searchLocations(query);
+  },
+  async openEntryLocation(date) {
+    return desktop.openEntryLocation(date);
+  },
+  async previewLocation(location) {
+    return desktop.previewLocation(location);
+  },
+  async createLocationMap(points) {
+    return desktop.createLocationMap(points);
+  },
+  async cancelLocationMap() {
+    return desktop.cancelLocationMap();
+  },
+  async getLocationMigrationStatus() {
+    return desktop.getLocationMigrationStatus();
+  },
+  async applyLocationMigration(value) {
+    return desktop.applyLocationMigration(value);
+  },
+  async skipLocationMigration(value) {
+    return desktop.skipLocationMigration(value);
+  },
+  async resetLocationMigrationSkips() {
+    return desktop.resetLocationMigrationSkips();
+  },
+  async undoLocationMigration() {
+    return desktop.undoLocationMigration();
+  },
   async openDirectory() {
     return desktop.openDirectory();
   }
 } : {
   async getConfig() {
-    return { directoryPath: 'Diary', zoom: 110, showNavigator: false, darkMode: false };
+    return {
+      directoryPath: 'Diary', zoom: 110, backgroundTransparency: 0, showNavigator: false, darkMode: false,
+      amapKeyConfigured: false, amapKeySource: 'none', amapKeyMigrationPending: false,
+      passwordStore: 'auto', passwordStoreApplied: 'auto', passwordStoreRequiresRestart: false,
+      passwordStoreSupported: false, keyringBackend: 'unknown', keyringAvailable: false
+    };
   },
   async updateConfig(patch) {
     if (patch.zoom) document.documentElement.style.zoom = String(Number(patch.zoom) / 100);
     return {
       zoom: patch.zoom || state.zoom,
+      backgroundTransparency: patch.backgroundTransparency ?? state.backgroundTransparency,
       showNavigator: patch.showNavigator ?? state.showNavigator,
       darkMode: patch.darkMode ?? state.darkMode
     };
@@ -388,12 +495,47 @@ const dataSource = desktop ? {
     const data = await fetchJson(`/api/search?q=${encodeURIComponent(query)}`);
     return data.entries;
   },
+  async searchLocations() {
+    throw new Error('高德地点搜索仅在桌面应用中可用');
+  },
+  async openEntryLocation() {
+    throw new Error('地图查看仅在桌面应用中可用');
+  },
+  async previewLocation() {
+    throw new Error('地图预览仅在桌面应用中可用');
+  },
+  async createLocationMap() {
+    throw new Error('地点地图仅在桌面应用中可用');
+  },
+  async cancelLocationMap() {
+    return true;
+  },
+  async getLocationMigrationStatus() {
+    throw new Error('旧地点迁移仅在桌面应用中可用');
+  },
+  async applyLocationMigration() {
+    throw new Error('旧地点迁移仅在桌面应用中可用');
+  },
+  async skipLocationMigration() {
+    throw new Error('旧地点迁移仅在桌面应用中可用');
+  },
+  async resetLocationMigrationSkips() {
+    throw new Error('旧地点迁移仅在桌面应用中可用');
+  },
+  async undoLocationMigration() {
+    throw new Error('旧地点迁移仅在桌面应用中可用');
+  },
   async openDirectory() {
     throw new Error('请在桌面应用中使用此功能');
   }
 };
 
 let snackbarTimer;
+function friendlyErrorMessage(error, fallback = '操作失败') {
+  const message = String(error?.message || fallback).trim();
+  return message.replace(/^Error invoking remote method '[^']+': Error:\s*/, '') || fallback;
+}
+
 function showSnackbar(message) {
   clearTimeout(snackbarTimer);
   elements.snackbar.textContent = message;
@@ -543,7 +685,26 @@ function updateZoomDisplay(value) {
   return zoom;
 }
 
+function normalizeBackgroundTransparency(value) {
+  const numericValue = Number(value);
+  if (!Number.isFinite(numericValue)) return 0;
+  return Math.min(
+    BACKGROUND_TRANSPARENCY_MAX,
+    Math.max(0, Math.round(numericValue / BACKGROUND_TRANSPARENCY_STEP) * BACKGROUND_TRANSPARENCY_STEP)
+  );
+}
+
+function updateBackgroundTransparencyDisplay(value) {
+  const transparency = normalizeBackgroundTransparency(value);
+  state.backgroundTransparency = transparency;
+  elements.backgroundTransparencyInput.value = String(transparency);
+  elements.backgroundTransparencyOutput.textContent = `${transparency}%`;
+  document.documentElement.style.setProperty('--window-background-opacity', `${100 - transparency}%`);
+  return transparency;
+}
+
 let zoomTimer;
+let backgroundTransparencyTimer;
 let timelineResizeTimer;
 function scheduleZoom(value) {
   const zoom = updateZoomDisplay(value);
@@ -557,13 +718,149 @@ function scheduleZoom(value) {
   }, 100);
 }
 
+function scheduleBackgroundTransparency(value) {
+  const backgroundTransparency = updateBackgroundTransparencyDisplay(value);
+  clearTimeout(backgroundTransparencyTimer);
+  backgroundTransparencyTimer = setTimeout(async () => {
+    try {
+      await dataSource.updateConfig({ backgroundTransparency });
+    } catch (error) {
+      showSnackbar(`背景透明度设置保存失败：${error.message}`);
+    }
+  }, 100);
+}
+
+function applyAmapConfig(config = {}) {
+  state.amapKeyConfigured = config.amapKeyConfigured === true;
+  state.amapKeySource = ['environment', 'settings', 'legacy'].includes(config.amapKeySource)
+    ? config.amapKeySource
+    : 'none';
+  state.amapKeyMigrationPending = config.amapKeyMigrationPending === true;
+  state.passwordStore = typeof config.passwordStore === 'string' ? config.passwordStore : 'auto';
+  state.passwordStoreApplied = typeof config.passwordStoreApplied === 'string'
+    ? config.passwordStoreApplied
+    : 'auto';
+  state.passwordStoreRequiresRestart = config.passwordStoreRequiresRestart === true;
+  state.passwordStoreSupported = config.passwordStoreSupported === true;
+  state.keyringBackend = typeof config.keyringBackend === 'string' ? config.keyringBackend : 'unknown';
+  state.keyringAvailable = config.keyringAvailable === true;
+}
+
+function passwordStoreLabel(value) {
+  return {
+    auto: '自动检测',
+    kwallet: 'KWallet',
+    kwallet5: 'KWallet 5',
+    kwallet6: 'KWallet 6',
+    'gnome-libsecret': 'GNOME Libsecret',
+    gnome_libsecret: 'GNOME Libsecret',
+    basic_text: '基础文本（不安全）',
+    unknown: '未知'
+  }[value] || value;
+}
+
+function renderAmapKeySettings() {
+  const fromEnvironment = state.amapKeySource === 'environment';
+  const fromSettings = ['settings', 'legacy'].includes(state.amapKeySource);
+  const keyringReady = state.keyringAvailable && !state.passwordStoreRequiresRestart;
+  elements.passwordStoreField.classList.toggle('hidden', Boolean(desktop) && !state.passwordStoreSupported);
+  elements.passwordStoreSelect.value = state.passwordStore;
+  elements.passwordStoreSelect.disabled = !desktop || !state.passwordStoreSupported;
+  elements.amapKeyInput.value = '';
+  elements.amapKeyInput.disabled = !desktop || fromEnvironment || !keyringReady;
+  elements.saveAmapKeyButton.disabled = !desktop || fromEnvironment || !keyringReady;
+  elements.clearAmapKeyButton.disabled = !desktop || !fromSettings;
+  if (!desktop) {
+    elements.passwordStoreStatus.textContent = '仅桌面应用使用系统密钥环';
+  } else if (!state.passwordStoreSupported) {
+    elements.passwordStoreStatus.textContent = '当前系统使用平台默认密钥服务';
+  } else if (state.passwordStoreRequiresRestart) {
+    elements.passwordStoreStatus.textContent = state.passwordStore === 'auto'
+      ? '已选择自动检测，重启后不再强制指定密钥环'
+      : `已选择 ${passwordStoreLabel(state.passwordStore)}，重启后将传递 --password-store=${state.passwordStore}`;
+  } else {
+    elements.passwordStoreStatus.textContent = `当前后端：${passwordStoreLabel(state.keyringBackend)}`;
+  }
+  if (!desktop) {
+    elements.amapKeyStatus.textContent = '仅桌面应用支持高德地点搜索';
+    elements.amapKeyInput.placeholder = '桌面应用中配置';
+  } else if (fromEnvironment) {
+    elements.amapKeyStatus.textContent = '正在使用 SHIGUANG_AMAP_KEY 环境变量';
+    elements.amapKeyInput.placeholder = '由环境变量管理';
+  } else if (state.passwordStoreRequiresRestart) {
+    elements.amapKeyStatus.textContent = '密钥环设置等待重启，暂不能保存 Key';
+    elements.amapKeyInput.placeholder = '重启应用后配置';
+  } else if (!state.keyringAvailable) {
+    elements.amapKeyStatus.textContent = `系统密钥服务不可用（当前：${passwordStoreLabel(state.keyringBackend)}）`;
+    elements.amapKeyInput.placeholder = '请先选择可用密钥环并重启';
+  } else if (state.amapKeyMigrationPending) {
+    elements.amapKeyStatus.textContent = '发现旧版未加密 Key，等待迁移到系统密钥环';
+    elements.amapKeyInput.placeholder = '可清除后重新配置';
+  } else if (fromSettings) {
+    elements.amapKeyStatus.textContent = `Key 已通过 ${passwordStoreLabel(state.keyringBackend)} 加密保存`;
+    elements.amapKeyInput.placeholder = '已配置；输入新 Key 可替换';
+  } else {
+    elements.amapKeyStatus.textContent = '尚未配置，地点搜索不可用';
+    elements.amapKeyInput.placeholder = '输入高德 Web 服务 Key';
+  }
+}
+
+async function setPasswordStore(value) {
+  elements.passwordStoreSelect.disabled = true;
+  try {
+    const config = await dataSource.updateConfig({ passwordStore: value });
+    applyAmapConfig(config);
+    renderAmapKeySettings();
+    showSnackbar(state.passwordStoreRequiresRestart ? '密钥环设置已保存，请重启应用' : '密钥环设置已保存');
+  } catch (error) {
+    renderAmapKeySettings();
+    showSnackbar(`密钥环设置失败：${error.message}`);
+  }
+}
+
+async function saveAmapKey() {
+  const key = elements.amapKeyInput.value.trim();
+  if (!key) {
+    showSnackbar('请输入高德 Web 服务 Key');
+    elements.amapKeyInput.focus();
+    return;
+  }
+  elements.saveAmapKeyButton.disabled = true;
+  try {
+    const config = await dataSource.updateConfig({ amapKey: key });
+    applyAmapConfig(config);
+    renderAmapKeySettings();
+    showSnackbar('高德地点搜索已启用');
+  } catch (error) {
+    showSnackbar(`Key 保存失败：${error.message}`);
+  } finally {
+    renderAmapKeySettings();
+  }
+}
+
+async function clearAmapKey() {
+  elements.clearAmapKeyButton.disabled = true;
+  try {
+    const config = await dataSource.updateConfig({ amapKey: '' });
+    applyAmapConfig(config);
+    renderAmapKeySettings();
+    showSnackbar('已清除高德 Web 服务 Key');
+  } catch (error) {
+    showSnackbar(`Key 清除失败：${error.message}`);
+  } finally {
+    renderAmapKeySettings();
+  }
+}
+
 function openSettings() {
   elements.settingsDirectoryPath.textContent = state.directoryPath || '尚未选择';
   elements.settingsDirectoryPath.title = state.directoryPath || '';
   elements.settingsOpenFolderButton.disabled = !desktop || !state.directorySelected;
   updateZoomDisplay(state.zoom);
+  updateBackgroundTransparencyDisplay(state.backgroundTransparency);
   applyDarkMode();
   applyNavigatorVisibility();
+  renderAmapKeySettings();
   if (!elements.settingsDialog.open) elements.settingsDialog.showModal();
 }
 
@@ -737,9 +1034,21 @@ function metadataHtml(entry) {
     parts.push(`<span><svg viewBox="0 0 24 24"><circle cx="8" cy="9" r="3.5"/><path d="M12 14h6a3 3 0 0 0 0-6 4.5 4.5 0 0 0-8 1.5"/></svg>${escapeHtml(entry.fields.天气)}</span>`);
   }
   if (entry.fields.地点) {
-    parts.push(`<span><svg viewBox="0 0 24 24"><path d="M18 10c0 4.5-6 10-6 10S6 14.5 6 10a6 6 0 1 1 12 0Z"/><circle cx="12" cy="10" r="2"/></svg>${escapeHtml(entry.fields.地点)}</span>`);
+    const content = `<svg viewBox="0 0 24 24"><path d="M18 10c0 4.5-6 10-6 10S6 14.5 6 10a6 6 0 1 1 12 0Z"/><circle cx="12" cy="10" r="2"/></svg>${escapeHtml(entry.fields.地点)}`;
+    parts.push(entry.savedLocation
+      ? `<button class="metadata-location" type="button" data-location-date="${entry.date}" title="在高德地图中查看">${content}</button>`
+      : `<span>${content}</span>`);
   }
   return parts.join('');
+}
+
+async function openSavedLocation(date) {
+  try {
+    if (state.draft?.date === date) await flushSave();
+    await dataSource.openEntryLocation(date);
+  } catch (error) {
+    showSnackbar(`无法打开地图：${error.message}`);
+  }
 }
 
 function editorHtml(entry) {
@@ -1232,7 +1541,7 @@ function analysisMonthEnd(month) {
 function analysisHeroHtml({ loading = false } = {}) {
   return `<header class="analysis-hero">
     <span class="analysis-hero-icon"><svg viewBox="0 0 24 24"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/><path d="m4 8 6-4 6 6 5-4"/></svg></span>
-    <div><h2>文字洞察</h2><p>在本地 SQLite 中分析正文；日记文件和 Frontmatter 始终保持原样。</p></div>
+    <div><h2>日记洞察</h2><p>在本地 SQLite 中分析正文与已有地点信息；日记文件和 Frontmatter 始终保持原样。</p></div>
     <button type="button" data-analysis-refresh aria-label="重新建立分析索引" title="重新建立分析索引"${loading ? ' disabled' : ''}><svg viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5M18.5 9A7 7 0 0 0 6.2 6.2L4 8M5.5 15A7 7 0 0 0 17.8 17.8L20 16"/></svg></button>
   </header>`;
 }
@@ -1304,6 +1613,82 @@ function analysisAssociationsHtml(associations) {
   </article>`).join('')}</div>`;
 }
 
+function analysisLocationsHtml(locations) {
+  const summary = locations?.summary || {};
+  const topLocations = Array.isArray(locations?.topLocations) ? locations.topLocations : [];
+  const districts = Array.isArray(locations?.districts) ? locations.districts : [];
+  const mapPoints = Array.isArray(locations?.mapPoints) ? locations.mapPoints : [];
+  const locationEntryCount = Number(summary.locationEntryCount) || 0;
+  if (!locationEntryCount || !topLocations.length) {
+    return '<div class="analysis-section-empty">所选范围内还没有填写地点。新建或编辑日记时，可继续使用现有的“地点”字段。</div>';
+  }
+
+  const uniqueLocationCount = Number(summary.uniqueLocationCount) || 0;
+  const geocodedEntryCount = Number(summary.geocodedEntryCount) || 0;
+  const unresolvedEntryCount = Math.max(0, Number(summary.unresolvedEntryCount ?? locationEntryCount - geocodedEntryCount) || 0);
+  const uniqueDistrictCount = Number(summary.uniqueDistrictCount) || 0;
+  const maximumLocationCount = Math.max(...topLocations.map((item) => Number(item.entryCount) || 0), 1);
+  const maximumDistrictCount = Math.max(...districts.map((item) => Number(item.entryCount) || 0), 1);
+  const ranking = topLocations.map((item, index) => {
+    const count = Number(item.entryCount) || 0;
+    const geocodedCount = Number(item.geocodedEntryCount) || 0;
+    const coordinateLabel = geocodedCount === count
+      ? '坐标均已确认'
+      : geocodedCount
+        ? `${geocodedCount} 篇已确认坐标`
+        : '仅有地点文字';
+    return `<button type="button" data-analysis-location="${escapeHtml(item.name)}" title="搜索地点“${escapeHtml(item.name)}”">
+      <span>${index + 1}</span>
+      <span class="analysis-location-name"><strong>${escapeHtml(item.name)}</strong><small>${coordinateLabel}</small></span>
+      <i aria-hidden="true"><b style="width:${Math.round((count / maximumLocationCount) * 100)}%"></b></i>
+      <em>${formatAnalysisNumber(count)} 篇</em>
+    </button>`;
+  }).join('');
+  const districtRanking = districts.length
+    ? districts.map((item) => {
+      const count = Number(item.entryCount) || 0;
+      return `<div class="analysis-district-row">
+        <span title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
+        <i aria-hidden="true"><b style="width:${Math.round((count / maximumDistrictCount) * 100)}%"></b></i>
+        <strong>${formatAnalysisNumber(count)}</strong>
+      </div>`;
+    }).join('')
+    : '<div class="analysis-location-secondary-empty">确认高德地点后，这里会按行政区汇总。</div>';
+  const migrationCallout = unresolvedEntryCount
+    ? `<div class="analysis-location-migration">
+        <span><svg viewBox="0 0 24 24"><path d="M18 10c0 4.5-6 10-6 10S6 14.5 6 10a6 6 0 1 1 12 0Z"/><circle cx="12" cy="10" r="2"/><path d="M3 4h5M5.5 1.5v5"/></svg></span>
+        <div><strong>${formatAnalysisNumber(unresolvedEntryCount)} 条旧地点只有文字</strong><small>分组确认高德候选后，坐标只保存到本地 SQLite，原始日记保持不变。</small></div>
+        <button type="button" data-location-migration-open>补全旧地点</button>
+      </div>`
+    : '';
+  const mapCallout = mapPoints.length
+    ? `<div class="analysis-location-map">
+        <span><svg viewBox="0 0 24 24"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Z"/><path d="M9 3v15M15 6v15"/><circle cx="15" cy="11" r="2"/></svg></span>
+        <strong>${formatAnalysisNumber(mapPoints.length)} 个地点</strong>
+        <button type="button" data-location-map-open${desktop ? '' : ' disabled'}>打开地图</button>
+      </div>`
+    : '';
+
+  return `<div class="analysis-location-summary" aria-label="地点统计摘要">
+      <article><span>有地点记录</span><strong>${formatAnalysisNumber(locationEntryCount)}</strong></article>
+      <article><span>不同地点</span><strong>${formatAnalysisNumber(uniqueLocationCount)}</strong></article>
+      <article><span>已确认坐标</span><strong>${formatAnalysisNumber(geocodedEntryCount)}</strong></article>
+      <article><span>行政区</span><strong>${formatAnalysisNumber(uniqueDistrictCount)}</strong></article>
+    </div>
+    ${mapCallout}
+    ${migrationCallout}
+    <div class="analysis-location-layout">
+      <div class="analysis-location-ranking" aria-label="常去地点排行">
+        <div class="analysis-location-subhead"><strong>常去地点</strong></div>
+        ${ranking}
+      </div>
+      <div class="analysis-district-ranking" aria-label="行政区分布">
+        <div class="analysis-location-subhead"><strong>行政区分布</strong></div>
+        ${districtRanking}
+      </div>
+    </div>`;
+}
+
 function analysisHighlights(analysis) {
   const highlights = [];
   const summary = analysis.summary;
@@ -1320,6 +1705,18 @@ function analysisHighlights(analysis) {
   if (analysis.associations[0]) {
     const pair = analysis.associations[0];
     highlights.push(`“${pair.left}”与“${pair.right}”共同出现 ${pair.supportDays} 天；这表示文本关联，不代表因果关系。`);
+  }
+  const locationSummary = analysis.locations?.summary;
+  const topLocation = analysis.locations?.topLocations?.[0];
+  if (locationSummary?.locationEntryCount) {
+    const coverage = Math.round(locationSummary.coverageRate * 100);
+    const frequent = topLocation
+      ? `最常记录“${topLocation.name}”，共 ${topLocation.entryCount} 天。`
+      : '';
+    highlights.push(`${formatAnalysisNumber(locationSummary.locationEntryCount)} 个记录日填写了地点，覆盖率 ${coverage}%；${frequent}`);
+    if (locationSummary.geocodedEntryCount) {
+      highlights.push(`${formatAnalysisNumber(locationSummary.geocodedEntryCount)} 个地点记录已确认坐标，分布在 ${formatAnalysisNumber(locationSummary.uniqueDistrictCount)} 个行政区。`);
+    }
   }
   return highlights;
 }
@@ -1341,7 +1738,7 @@ function renderAnalysisLoading() {
     <div class="analysis-loading" aria-live="polite">
       <span></span><strong data-analysis-progress-text>正在检查日记索引</strong>
       <div><i data-analysis-progress-bar></i></div>
-      <small>首次分析会读取正文并写入日记库中的 .shiguang/analysis.sqlite3</small>
+      <small>首次分析会读取正文和现有地点字段，并写入日记库中的 .shiguang/analysis.sqlite3</small>
     </div>
   </div>`;
   updateAnalysisProgress(state.analysisProgress);
@@ -1406,15 +1803,16 @@ function renderAnalysis() {
         <section class="analysis-card"><header><div><small>记录节律</small><h3>星期分布</h3></div><span>按记录日统计</span></header>${analysisWeekdayHtml(analysis.weekdays)}</section>
         <section class="analysis-card"><header><div><small>确定性摘要</small><h3>本期概览</h3></div><span>不使用生成式模型</span></header><ul class="analysis-highlights">${highlights.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul></section>
       </div>
+      <section class="analysis-card analysis-wide-card"><header><div><h3>地点统计</h3></div></header>${analysisLocationsHtml(analysis.locations)}</section>
       <section class="analysis-card analysis-wide-card"><header><div><small>词频统计</small><h3>常见实词</h3></div><span>点击词语可搜索原日记</span></header>${analysisTermsHtml(analysis.topTerms)}</section>
       <section class="analysis-card analysis-wide-card"><header><div><small>频繁模式</small><h3>同日共同出现</h3></div><span>支持度至少 5%，提升度至少 1.2</span></header>${analysisAssociationsHtml(analysis.associations)}</section>`
-    : `<div class="analysis-empty"><span><svg viewBox="0 0 24 24"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/></svg></span><h3>所选范围内还没有正文</h3><p>写下日记或调整日期范围后，即可生成本地文字洞察。</p></div>`;
+    : `<div class="analysis-empty"><span><svg viewBox="0 0 24 24"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/></svg></span><h3>所选范围内还没有日记</h3><p>写下日记或调整日期范围后，即可生成本地洞察。</p></div>`;
   elements.analysisView.innerHTML = `<div class="analysis-inner">
     ${analysisHeroHtml()}
     ${analysisFilterHtml(analysis)}
     ${content}
     <footer class="analysis-method">
-      <div><strong>本地、只读正文</strong><p>分析会忽略 Frontmatter、代码、公式和链接地址，不会修改任何 Markdown 文件。SQLite 索引可删除后重建。</p></div>
+      <div><strong>本地、只读分析</strong><p>文字分析会忽略 Frontmatter、代码、公式和链接地址；地点统计只读取现有的“地点”字段及本地坐标数据库。不会修改任何 Markdown 文件，分析索引可删除后重建。</p></div>
       <div><span>上次同步</span><strong>${escapeHtml(synchronized)}</strong><code title="${escapeHtml(analysis.database.path)}">${escapeHtml(analysis.database.path)}</code></div>
     </footer>
   </div>`;
@@ -1425,7 +1823,7 @@ async function loadAnalysisView({ force = false } = {}) {
   state.analysisLoading = true;
   state.analysisProgress = null;
   renderAnalysisLoading();
-  setSaveStatus('saving', force ? '重建索引' : '分析正文');
+  setSaveStatus('saving', force ? '重建索引' : '生成洞察');
   const options = {
     startDate: state.analysisStartDate,
     endDate: state.analysisEndDate,
@@ -2062,6 +2460,12 @@ async function loadDirectory() {
     state.analysisProgress = null;
     state.analysisStartDate = '';
     state.analysisEndDate = '';
+    if (elements.locationMapDialog.open) closeLocationMap();
+    state.locationMapPage = 0;
+    state.locationMapError = '';
+    state.locationMigration = null;
+    state.locationMigrationSourceKey = '';
+    state.locationMigrationCandidates = [];
     state.trashEntries = [];
     state.viewRequest += 1;
     state.activeView = 'diary';
@@ -2097,8 +2501,598 @@ async function chooseDirectory() {
     state.directoryPath = result.path;
     await loadDirectory();
     closeSidebar();
+    if (result.created) showSnackbar('已创建并打开日记目录');
   } catch (error) {
     showSnackbar(error.message);
+  }
+}
+
+let locationSearchTimer;
+
+function closeLocationSuggestions({ invalidate = true } = {}) {
+  clearTimeout(locationSearchTimer);
+  locationSearchTimer = null;
+  if (invalidate) state.locationSearchRequest += 1;
+  state.locationCandidates = [];
+  state.locationActiveIndex = -1;
+  state.locationSearching = false;
+  elements.composeLocationSuggestions.replaceChildren();
+  elements.composeLocationSuggestions.classList.add('hidden');
+  elements.composeLocationInput.setAttribute('aria-expanded', 'false');
+  elements.composeLocationInput.removeAttribute('aria-activedescendant');
+}
+
+function updateComposeLocationMapButton() {
+  const available = Boolean(desktop && state.draft?.savedLocation && state.draft.date === state.composeDate);
+  elements.composeLocationMapButton.hidden = !available;
+}
+
+function locationSecondaryText(candidate) {
+  const parts = [candidate.district, candidate.address].filter(Boolean);
+  return [...new Set(parts)].join(' · ') || '高德地图地点';
+}
+
+function renderLocationSuggestions(message = '') {
+  const list = elements.composeLocationSuggestions;
+  list.replaceChildren();
+  if (!state.composeDate || (!message && !state.locationCandidates.length)) {
+    list.classList.add('hidden');
+    elements.composeLocationInput.setAttribute('aria-expanded', 'false');
+    return;
+  }
+  if (message) {
+    const status = document.createElement('div');
+    status.className = 'location-suggestion-status';
+    status.textContent = message;
+    list.append(status);
+  } else {
+    state.locationCandidates.forEach((candidate, index) => {
+      const option = document.createElement('button');
+      option.type = 'button';
+      option.id = `location-option-${index}`;
+      option.className = 'location-suggestion';
+      option.dataset.locationIndex = String(index);
+      option.setAttribute('role', 'option');
+      option.setAttribute('aria-selected', String(index === state.locationActiveIndex));
+      option.classList.toggle('active', index === state.locationActiveIndex);
+
+      const text = document.createElement('span');
+      text.className = 'location-suggestion-text';
+      const name = document.createElement('strong');
+      name.textContent = candidate.displayName;
+      const secondary = document.createElement('small');
+      secondary.textContent = locationSecondaryText(candidate);
+      text.append(name, secondary);
+
+      const confirm = document.createElement('span');
+      confirm.className = 'location-suggestion-confirm';
+      confirm.textContent = '选择';
+      option.append(text, confirm);
+      list.append(option);
+    });
+  }
+  list.classList.remove('hidden');
+  elements.composeLocationInput.setAttribute('aria-expanded', 'true');
+}
+
+function setActiveLocationCandidate(index) {
+  if (!state.locationCandidates.length) return;
+  state.locationActiveIndex = (index + state.locationCandidates.length) % state.locationCandidates.length;
+  renderLocationSuggestions();
+  const active = elements.composeLocationSuggestions.querySelector(`#location-option-${state.locationActiveIndex}`);
+  elements.composeLocationInput.setAttribute('aria-activedescendant', active.id);
+  active.scrollIntoView({ block: 'nearest' });
+}
+
+function selectLocationCandidate(index) {
+  if (!state.draft || state.draft.date !== state.composeDate) return;
+  const candidate = state.locationCandidates[index];
+  if (!candidate) return;
+  state.draft.savedLocation = { ...candidate };
+  state.draft.fields.地点 = candidate.displayName;
+  elements.composeLocationInput.value = candidate.displayName;
+  closeLocationSuggestions();
+  updateComposeLocationMapButton();
+  markDirty();
+  void flushSave().catch(() => undefined);
+}
+
+function scheduleLocationSearch() {
+  clearTimeout(locationSearchTimer);
+  locationSearchTimer = null;
+  const query = elements.composeLocationInput.value.trim();
+  const requestId = ++state.locationSearchRequest;
+  state.locationCandidates = [];
+  state.locationActiveIndex = -1;
+  elements.composeLocationInput.removeAttribute('aria-activedescendant');
+  if ([...query].length < 2) {
+    renderLocationSuggestions();
+    return;
+  }
+  if (!desktop) {
+    renderLocationSuggestions('高德地点搜索仅在桌面应用中可用');
+    return;
+  }
+  if (!state.amapKeyConfigured) {
+    renderLocationSuggestions('请先在设置中配置高德 Web 服务 Key');
+    return;
+  }
+  state.locationSearching = true;
+  renderLocationSuggestions('正在搜索高德地点…');
+  locationSearchTimer = setTimeout(async () => {
+    try {
+      const candidates = await dataSource.searchLocations(query);
+      if (requestId !== state.locationSearchRequest || query !== elements.composeLocationInput.value.trim()) return;
+      state.locationSearching = false;
+      state.locationCandidates = candidates;
+      state.locationActiveIndex = candidates.length ? 0 : -1;
+      if (candidates.length) {
+        renderLocationSuggestions();
+        elements.composeLocationInput.setAttribute('aria-activedescendant', 'location-option-0');
+      } else {
+        renderLocationSuggestions('没有找到匹配地点，可继续手动填写');
+      }
+    } catch (error) {
+      if (requestId !== state.locationSearchRequest) return;
+      state.locationSearching = false;
+      renderLocationSuggestions(error.message);
+    }
+  }, 320);
+}
+
+function handleLocationSearchKeydown(event) {
+  if (event.isComposing) return;
+  if (event.key === 'Escape') {
+    closeLocationSuggestions();
+    return;
+  }
+  if (!state.locationCandidates.length) return;
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    setActiveLocationCandidate(state.locationActiveIndex + (event.key === 'ArrowDown' ? 1 : -1));
+  } else if (event.key === 'Enter') {
+    event.preventDefault();
+    selectLocationCandidate(Math.max(0, state.locationActiveIndex));
+  }
+}
+
+function locationMapPoints() {
+  return Array.isArray(state.analysis?.locations?.mapPoints)
+    ? state.analysis.locations.mapPoints
+    : [];
+}
+
+function activeLocationMapPage() {
+  const points = locationMapPoints();
+  const pageCount = Math.max(1, Math.ceil(points.length / LOCATION_MAP_PAGE_SIZE));
+  state.locationMapPage = Math.min(pageCount - 1, Math.max(0, state.locationMapPage));
+  const start = state.locationMapPage * LOCATION_MAP_PAGE_SIZE;
+  return { points: points.slice(start, start + LOCATION_MAP_PAGE_SIZE), start, pageCount };
+}
+
+function locationMapPointHtml(point, index) {
+  const marker = LOCATION_MAP_MARKERS[index];
+  const sourceNames = Array.isArray(point.sourceNames) ? point.sourceNames.filter(Boolean) : [];
+  const aliases = sourceNames.filter((name) => name !== point.name);
+  const alias = aliases.length
+    ? `日记中记为：${aliases.join('、')}`
+    : '';
+  const detail = [point.district, point.address].filter(Boolean).join(' · ') || '已确认高德坐标';
+  const dateRange = point.firstDate === point.lastDate
+    ? point.firstDate
+    : `${point.firstDate} — ${point.lastDate}`;
+  return `<article class="location-map-point">
+    <span class="location-map-marker"><b>${marker}</b></span>
+    <div><strong>${escapeHtml(point.name)}</strong><small>${escapeHtml(detail)}</small>${alias ? `<small>${escapeHtml(alias)}</small>` : ''}<code>${Number(point.longitude).toFixed(6)}, ${Number(point.latitude).toFixed(6)}</code><em>${escapeHtml(dateRange)} · ${formatAnalysisNumber(point.entryCount)} 篇</em></div>
+    <button type="button" data-location-map-point="${index}" aria-label="在高德地图中打开“${escapeHtml(point.name)}”" title="在高德地图中打开"><svg viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-7 7"/><path d="M18 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></button>
+  </article>`;
+}
+
+function renderLocationMap() {
+  const allPoints = locationMapPoints();
+  const { points, start, pageCount } = activeLocationMapPage();
+  if (!allPoints.length) {
+    elements.locationMapView.innerHTML = '<div class="location-map-empty"><strong>暂无可显示坐标</strong></div>';
+    return;
+  }
+  const mapContent = state.locationMapUrl
+    ? `<img src="${escapeHtml(state.locationMapUrl)}" alt="当前统计范围的高德地点地图" decoding="async">`
+    : '<div class="location-map-placeholder"><svg viewBox="0 0 24 24"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Z"/><path d="M9 3v15M15 6v15"/></svg></div>';
+  const loading = state.locationMapLoading
+    ? '<div class="location-map-loading"><span></span><strong>正在生成地点地图</strong></div>'
+    : '';
+  const error = state.locationMapError
+    ? `<div class="location-map-error"><span><svg viewBox="0 0 24 24"><path d="M12 8v5M12 17h.01"/><path d="M10.3 4.2 2.9 17a2 2 0 0 0 1.7 3h14.8a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/></svg></span><strong>暂时无法显示地图</strong><p>${escapeHtml(state.locationMapError)}</p><div><button type="button" data-location-map-retry>重试</button>${!state.amapKeyConfigured ? '<button type="button" data-location-map-settings>配置 Key</button>' : ''}</div></div>`
+    : '';
+  elements.locationMapView.innerHTML = `<div class="location-map-layout">
+    <section class="location-map-canvas">
+      <div class="location-map-image">${mapContent}${loading}${error}</div>
+    </section>
+    <aside class="location-map-points">
+      <header><strong>${formatAnalysisNumber(allPoints.length)} 个地点</strong><span>${start + 1}–${start + points.length} / ${allPoints.length}</span></header>
+      <div class="location-map-point-list">${points.map(locationMapPointHtml).join('')}</div>
+      <footer><button type="button" data-location-map-page="-1"${state.locationMapPage === 0 ? ' disabled' : ''}><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>上一页</button><span>第 ${state.locationMapPage + 1} / ${pageCount} 页</span><button type="button" data-location-map-page="1"${state.locationMapPage >= pageCount - 1 ? ' disabled' : ''}>下一页<svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button></footer>
+    </aside>
+  </div>`;
+  const image = elements.locationMapView.querySelector('.location-map-image > img');
+  image?.addEventListener('error', () => {
+    if (!state.locationMapUrl) return;
+    state.locationMapUrl = '';
+    state.locationMapError = '地图图像加载失败，请重试';
+    renderLocationMap();
+  }, { once: true });
+}
+
+async function loadLocationMapPage() {
+  const { points } = activeLocationMapPage();
+  if (!points.length) return;
+  const requestId = ++state.locationMapRequest;
+  state.locationMapLoading = true;
+  state.locationMapError = '';
+  state.locationMapUrl = '';
+  renderLocationMap();
+  try {
+    if (!state.amapKeyConfigured) throw new Error('请先在设置中配置高德 Web 服务 Key');
+    const snapshot = await dataSource.createLocationMap(points);
+    if (requestId !== state.locationMapRequest) return;
+    state.locationMapUrl = snapshot.url;
+  } catch (error) {
+    if (requestId !== state.locationMapRequest) return;
+    state.locationMapError = friendlyErrorMessage(error, '地图生成失败');
+  } finally {
+    if (requestId !== state.locationMapRequest) return;
+    state.locationMapLoading = false;
+    renderLocationMap();
+  }
+}
+
+function openLocationMap() {
+  if (!desktop) {
+    showSnackbar('地点地图仅在桌面应用中可用');
+    return;
+  }
+  if (!locationMapPoints().length) {
+    showSnackbar('当前统计范围没有已确认坐标');
+    return;
+  }
+  state.locationMapPage = 0;
+  state.locationMapUrl = '';
+  state.locationMapError = '';
+  if (!elements.locationMapDialog.open) elements.locationMapDialog.showModal();
+  renderLocationMap();
+  void loadLocationMapPage();
+}
+
+function closeLocationMap() {
+  state.locationMapRequest += 1;
+  state.locationMapLoading = false;
+  state.locationMapUrl = '';
+  elements.locationMapView.querySelector('img')?.removeAttribute('src');
+  void dataSource.cancelLocationMap().catch(() => undefined);
+  if (elements.locationMapDialog.open) elements.locationMapDialog.close();
+}
+
+function changeLocationMapPage(direction) {
+  const pageCount = Math.ceil(locationMapPoints().length / LOCATION_MAP_PAGE_SIZE);
+  const next = Math.min(pageCount - 1, Math.max(0, state.locationMapPage + direction));
+  if (next === state.locationMapPage) return;
+  state.locationMapPage = next;
+  void loadLocationMapPage();
+}
+
+function openLocationMapPoint(index) {
+  const point = activeLocationMapPage().points[index];
+  if (!point) return;
+  void dataSource.previewLocation({
+    provider: 'amap',
+    displayName: point.name,
+    address: point.address || '',
+    district: point.district || '',
+    longitude: point.longitude,
+    latitude: point.latitude,
+    coordinateSystem: point.coordinateSystem
+  }).catch((error) => showSnackbar(error.message));
+}
+
+function activeLocationMigrationGroup() {
+  const groups = state.locationMigration?.groups || [];
+  return groups.find((group) => group.sourceKey === state.locationMigrationSourceKey) || groups[0] || null;
+}
+
+function resetLocationMigrationResolver(group) {
+  state.locationMigrationSearchRequest += 1;
+  state.locationMigrationSourceKey = group?.sourceKey || '';
+  state.locationMigrationCandidates = [];
+  state.locationMigrationSelectedIndex = -1;
+  state.locationMigrationSearching = false;
+  state.locationMigrationQuery = group?.sourceLabel || '';
+  state.locationMigrationCity = '';
+  state.locationMigrationScope = 'all';
+  state.locationMigrationDate = group?.dates?.[0] || '';
+  state.locationMigrationStartDate = group?.firstDate || '';
+  state.locationMigrationEndDate = group?.lastDate || '';
+  state.locationMigrationError = '';
+}
+
+function locationMigrationScope() {
+  if (state.locationMigrationScope === 'single') {
+    return { type: 'single', date: state.locationMigrationDate };
+  }
+  if (state.locationMigrationScope === 'range') {
+    return {
+      type: 'range',
+      startDate: state.locationMigrationStartDate,
+      endDate: state.locationMigrationEndDate
+    };
+  }
+  return { type: 'all' };
+}
+
+function locationMigrationSummaryHtml(status) {
+  const summary = status.summary;
+  return `<section class="location-migration-summary" aria-label="旧地点迁移进度">
+    <article><span>地点记录</span><strong>${formatAnalysisNumber(summary.locationEntryCount)}</strong><small>来自现有 Markdown</small></article>
+    <article><span>已确认</span><strong>${formatAnalysisNumber(summary.confirmedEntryCount)}</strong><small>可以直接打开地图</small></article>
+    <article><span>待补全</span><strong>${formatAnalysisNumber(summary.pendingEntryCount)}</strong><small>${formatAnalysisNumber(summary.pendingGroupCount)} 个同名组</small></article>
+    <article><span>已跳过 / 冲突</span><strong>${formatAnalysisNumber(summary.skippedEntryCount + summary.conflictEntryCount)}</strong><small>${summary.conflictEntryCount} 条需要复核</small></article>
+  </section>`;
+}
+
+function locationMigrationGroupsHtml(status, active) {
+  if (!status.groups.length) {
+    return `<div class="location-migration-groups-empty">
+      <svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg>
+      <strong>没有待补全地点</strong>
+      <span>${status.summary.skippedEntryCount ? '可重置已跳过记录后继续。' : '旧地点坐标已经处理完成。'}</span>
+    </div>`;
+  }
+  return status.groups.map((group) => `<button type="button" data-migration-group="${escapeHtml(group.sourceKey)}" class="${active?.sourceKey === group.sourceKey ? 'active' : ''}">
+    <span class="location-migration-group-icon"><svg viewBox="0 0 24 24"><path d="M18 10c0 4.5-6 10-6 10S6 14.5 6 10a6 6 0 1 1 12 0Z"/><circle cx="12" cy="10" r="2"/></svg></span>
+    <span><strong>${escapeHtml(group.sourceLabel)}</strong><small>${group.firstDate} — ${group.lastDate}</small></span>
+    <em>${formatAnalysisNumber(group.entryCount)} 篇</em>
+  </button>`).join('');
+}
+
+function locationMigrationCandidateHtml(candidate, index) {
+  const selected = index === state.locationMigrationSelectedIndex;
+  const secondary = [candidate.district, candidate.address].filter(Boolean).join(' · ') || '高德地图地点';
+  return `<article class="location-migration-candidate${selected ? ' selected' : ''}">
+    <button type="button" data-migration-candidate="${index}" aria-pressed="${selected}">
+      <span class="location-migration-radio"></span>
+      <span><strong>${escapeHtml(candidate.displayName)}</strong><small>${escapeHtml(secondary)}</small><code>${candidate.longitude}, ${candidate.latitude}</code></span>
+    </button>
+    <button type="button" data-migration-preview="${index}" aria-label="在高德地图中预览“${escapeHtml(candidate.displayName)}”" title="在高德地图中预览"><svg viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-7 7"/><path d="M18 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></button>
+  </article>`;
+}
+
+function locationMigrationScopeFieldsHtml(group) {
+  if (state.locationMigrationScope === 'single') {
+    return `<label class="location-migration-scope-detail"><span>日记日期</span><select name="singleDate">
+      ${group.dates.map((date) => `<option value="${date}"${date === state.locationMigrationDate ? ' selected' : ''}>${date}</option>`).join('')}
+    </select></label>`;
+  }
+  if (state.locationMigrationScope === 'range') {
+    return `<div class="location-migration-date-range">
+      <label><span>开始日期</span><input name="startDate" type="date" min="${group.firstDate}" max="${group.lastDate}" value="${state.locationMigrationStartDate}"></label>
+      <label><span>结束日期</span><input name="endDate" type="date" min="${group.firstDate}" max="${group.lastDate}" value="${state.locationMigrationEndDate}"></label>
+    </div>`;
+  }
+  return `<p class="location-migration-scope-note">将应用到这组 ${formatAnalysisNumber(group.entryCount)} 篇同名日记；原始“${escapeHtml(group.sourceLabel)}”文字保持不变。</p>`;
+}
+
+function locationMigrationResolverHtml(status, group) {
+  if (!group) {
+    const conflicts = status.conflicts.slice(0, 4).map((item) => `<li><strong>${item.date}</strong><span>“${escapeHtml(item.sourceLabel)}”与已保存的“${escapeHtml(item.savedDisplayName)}”不一致</span></li>`).join('');
+    return `<section class="location-migration-complete">
+      <span><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg></span>
+      <h3>待补全地点已处理完毕</h3>
+      <p>Markdown 文件没有被修改。今后仍可从洞察重新打开此工具。</p>
+      ${conflicts ? `<div><strong>仍有 ${status.summary.conflictEntryCount} 条冲突</strong><ul>${conflicts}</ul><small>可在对应日记中重新搜索并确认坐标。</small></div>` : ''}
+    </section>`;
+  }
+  const selected = state.locationMigrationCandidates[state.locationMigrationSelectedIndex];
+  const candidates = state.locationMigrationSearching
+    ? '<div class="location-migration-search-state"><span></span>正在搜索高德地点…</div>'
+    : state.locationMigrationCandidates.length
+      ? state.locationMigrationCandidates.map(locationMigrationCandidateHtml).join('')
+      : '<div class="location-migration-search-state">输入与旧称对应的真实地点，并从高德候选中确认。</div>';
+  return `<section class="location-migration-resolver">
+    <header><div><small>原始地点</small><h3>${escapeHtml(group.sourceLabel)}</h3></div><span>${formatAnalysisNumber(group.entryCount)} 篇 · ${group.firstDate} 至 ${group.lastDate}</span></header>
+    ${!state.amapKeyConfigured ? '<div class="location-migration-key-warning"><span>高德 Web 服务 Key 尚未配置。</span><button type="button" data-migration-settings>打开设置</button></div>' : ''}
+    <form class="location-migration-search" data-migration-search>
+      <label><span>高德搜索词</span><input name="query" value="${escapeHtml(state.locationMigrationQuery)}" autocomplete="off" placeholder="可与原始地点不同，例如用小区名搜索“家”" required></label>
+      <label class="location-migration-city"><span>城市 adcode（可选）</span><input name="city" value="${escapeHtml(state.locationMigrationCity)}" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="例如 110000"></label>
+      <button type="submit"${state.locationMigrationSearching || !state.amapKeyConfigured ? ' disabled' : ''}><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>搜索</button>
+    </form>
+    <p class="location-migration-privacy">仅搜索词和可选城市编码会发送给高德；日记正文、日期和文件名不会离开本机。</p>
+    ${state.locationMigrationError ? `<div class="location-migration-inline-error">${escapeHtml(state.locationMigrationError)}</div>` : ''}
+    <div class="location-migration-candidates">${candidates}</div>
+    <form class="location-migration-apply" data-migration-apply>
+      <div class="location-migration-scope-row">
+        <label><span>应用范围</span><select name="scope">
+          <option value="all"${state.locationMigrationScope === 'all' ? ' selected' : ''}>全部同名日记</option>
+          <option value="range"${state.locationMigrationScope === 'range' ? ' selected' : ''}>指定日期范围</option>
+          <option value="single"${state.locationMigrationScope === 'single' ? ' selected' : ''}>仅一篇日记</option>
+        </select></label>
+        ${locationMigrationScopeFieldsHtml(group)}
+      </div>
+      <div class="location-migration-selection">
+        ${selected ? `<span><small>将保存为</small><strong>${escapeHtml(selected.displayName)}</strong></span>` : '<span><small>尚未选择候选</small><strong>先搜索并选择真实地点</strong></span>'}
+        <div><button class="location-migration-skip" type="button" data-migration-skip${state.locationMigrationMutating ? ' disabled' : ''}>跳过这组</button><button class="location-migration-confirm" type="submit"${!selected || state.locationMigrationMutating ? ' disabled' : ''}>${state.locationMigrationMutating ? '正在保存…' : '确认并保存坐标'}</button></div>
+      </div>
+    </form>
+  </section>`;
+}
+
+function renderLocationMigration() {
+  if (state.locationMigrationLoading) {
+    elements.locationMigrationView.innerHTML = '<div class="location-migration-loading"><span></span><strong>正在只读扫描旧日记地点</strong><small>不会修改 Markdown 文件</small></div>';
+    return;
+  }
+  const status = state.locationMigration;
+  if (!status) {
+    elements.locationMigrationView.innerHTML = `<div class="location-migration-fatal"><strong>无法读取旧地点</strong><p>${escapeHtml(state.locationMigrationError || '迁移状态不存在')}</p><button type="button" data-migration-refresh>重试</button></div>`;
+    return;
+  }
+  const active = activeLocationMigrationGroup();
+  const databaseError = status.database?.error
+    ? `<div class="location-migration-database-error"><strong>地点数据库暂时不可用</strong><span>${escapeHtml(status.database.error)}</span></div>`
+    : '';
+  elements.locationMigrationView.innerHTML = `${locationMigrationSummaryHtml(status)}
+    <div class="location-migration-toolbar">
+      <span>按旧地点文字分组，所有选择都需要人工确认。</span>
+      <div>
+        <button type="button" data-migration-refresh>重新扫描</button>
+        <button type="button" data-migration-reset-skips${status.summary.skippedEntryCount ? '' : ' disabled'}>恢复已跳过</button>
+        <button type="button" data-migration-undo${status.latestMigration ? '' : ' disabled'}>撤销最近迁移</button>
+      </div>
+    </div>
+    ${databaseError}
+    <div class="location-migration-workspace">
+      <nav class="location-migration-groups" aria-label="待补全地点组">${locationMigrationGroupsHtml(status, active)}</nav>
+      ${locationMigrationResolverHtml(status, active)}
+    </div>`;
+}
+
+async function loadLocationMigration({ preserveGroup = false } = {}) {
+  state.locationMigrationLoading = true;
+  state.locationMigrationError = '';
+  renderLocationMigration();
+  try {
+    const status = await dataSource.getLocationMigrationStatus();
+    state.locationMigration = status;
+    const group = preserveGroup
+      ? status.groups.find((item) => item.sourceKey === state.locationMigrationSourceKey) || status.groups[0]
+      : status.groups[0];
+    resetLocationMigrationResolver(group);
+  } catch (error) {
+    state.locationMigration = null;
+    state.locationMigrationError = error.message;
+  } finally {
+    state.locationMigrationLoading = false;
+    renderLocationMigration();
+  }
+}
+
+function openLocationMigration() {
+  if (!desktop) {
+    showSnackbar('旧地点迁移仅在桌面应用中可用');
+    return;
+  }
+  if (!elements.locationMigrationDialog.open) elements.locationMigrationDialog.showModal();
+  void loadLocationMigration();
+}
+
+async function searchLocationMigrationCandidates() {
+  if ([...state.locationMigrationQuery.trim()].length < 2) {
+    state.locationMigrationError = '请至少输入两个字进行搜索';
+    renderLocationMigration();
+    return;
+  }
+  const requestId = ++state.locationMigrationSearchRequest;
+  const sourceKey = state.locationMigrationSourceKey;
+  const query = state.locationMigrationQuery;
+  const city = state.locationMigrationCity;
+  state.locationMigrationSearching = true;
+  state.locationMigrationCandidates = [];
+  state.locationMigrationSelectedIndex = -1;
+  state.locationMigrationError = '';
+  renderLocationMigration();
+  try {
+    const candidates = await dataSource.searchLocations({
+      query,
+      city,
+      cityLimit: Boolean(city)
+    });
+    if (requestId !== state.locationMigrationSearchRequest || sourceKey !== state.locationMigrationSourceKey) return;
+    state.locationMigrationCandidates = candidates;
+    if (!candidates.length) state.locationMigrationError = '没有找到带坐标的候选，请调整搜索词或城市编码';
+  } catch (error) {
+    if (requestId !== state.locationMigrationSearchRequest || sourceKey !== state.locationMigrationSourceKey) return;
+    state.locationMigrationError = error.message;
+  } finally {
+    if (requestId !== state.locationMigrationSearchRequest || sourceKey !== state.locationMigrationSourceKey) return;
+    state.locationMigrationSearching = false;
+    renderLocationMigration();
+  }
+}
+
+async function applySelectedLocationMigration() {
+  const group = activeLocationMigrationGroup();
+  const candidate = state.locationMigrationCandidates[state.locationMigrationSelectedIndex];
+  if (!group || !candidate || state.locationMigrationMutating) return;
+  state.locationMigrationMutating = true;
+  state.locationMigrationError = '';
+  renderLocationMigration();
+  try {
+    const result = await dataSource.applyLocationMigration({
+      sourceKey: group.sourceKey,
+      candidate,
+      scope: locationMigrationScope()
+    });
+    state.locationMigration = result.status;
+    resetLocationMigrationResolver(result.status.groups[0]);
+    showSnackbar(`已为 ${result.run.createdCount} 篇旧日记保存坐标`);
+  } catch (error) {
+    state.locationMigrationError = error.message;
+  } finally {
+    state.locationMigrationMutating = false;
+    renderLocationMigration();
+  }
+}
+
+async function skipActiveLocationMigration() {
+  const group = activeLocationMigrationGroup();
+  if (!group || state.locationMigrationMutating) return;
+  state.locationMigrationMutating = true;
+  renderLocationMigration();
+  try {
+    const status = await dataSource.skipLocationMigration({
+      sourceKey: group.sourceKey,
+      scope: locationMigrationScope()
+    });
+    state.locationMigration = status;
+    resetLocationMigrationResolver(status.groups[0]);
+    showSnackbar('已跳过所选旧地点记录');
+  } catch (error) {
+    state.locationMigrationError = error.message;
+  } finally {
+    state.locationMigrationMutating = false;
+    renderLocationMigration();
+  }
+}
+
+async function resetLocationMigrationSkips() {
+  if (state.locationMigrationMutating) return;
+  state.locationMigrationMutating = true;
+  renderLocationMigration();
+  try {
+    const status = await dataSource.resetLocationMigrationSkips();
+    state.locationMigration = status;
+    resetLocationMigrationResolver(status.groups[0]);
+    showSnackbar('已恢复所有跳过的旧地点');
+  } catch (error) {
+    state.locationMigrationError = error.message;
+  } finally {
+    state.locationMigrationMutating = false;
+    renderLocationMigration();
+  }
+}
+
+async function undoLatestLocationMigration() {
+  if (state.locationMigrationMutating) return;
+  state.locationMigrationMutating = true;
+  renderLocationMigration();
+  try {
+    const result = await dataSource.undoLocationMigration();
+    state.locationMigration = result.status;
+    resetLocationMigrationResolver(result.status.groups[0]);
+    showSnackbar(`已撤销最近迁移，移除 ${result.undone.removedCount} 条坐标`);
+  } catch (error) {
+    state.locationMigrationError = error.message;
+  } finally {
+    state.locationMigrationMutating = false;
+    renderLocationMigration();
   }
 }
 
@@ -2117,12 +3111,15 @@ async function openComposeEditor(date) {
   state.draft = {
     date,
     fields: { ...entry.fields },
-    body: entry.body
+    body: entry.body,
+    savedLocation: entry.savedLocation || null
   };
   state.dirty = false;
   elements.composeDateText.textContent = dateFormatters.full.format(dateFromKey(date));
   elements.composeWeatherInput.value = state.draft.fields.天气;
   elements.composeLocationInput.value = state.draft.fields.地点;
+  closeLocationSuggestions();
+  updateComposeLocationMapButton();
   elements.composeEditor.value = state.draft.body;
   elements.importImageButton.disabled = !desktop;
   setSaveStatus('saved', '已保存');
@@ -2133,7 +3130,14 @@ async function openComposeEditor(date) {
 function handleComposeInput(event) {
   if (!state.draft || state.draft.date !== state.composeDate) return;
   if (event.target === elements.composeWeatherInput) state.draft.fields.天气 = event.target.value;
-  if (event.target === elements.composeLocationInput) state.draft.fields.地点 = event.target.value;
+  if (event.target === elements.composeLocationInput) {
+    state.draft.fields.地点 = event.target.value;
+    if (!savedLocationMatchesText(state.draft.savedLocation, event.target.value)) {
+      state.draft.savedLocation = null;
+      updateComposeLocationMapButton();
+    }
+    scheduleLocationSearch();
+  }
   if (event.target === elements.composeEditor) state.draft.body = event.target.value;
   markDirty();
 }
@@ -2250,6 +3254,7 @@ async function finishComposeEditing() {
   controls.forEach((control) => { control.disabled = true; });
   try {
     await flushSave();
+    closeLocationSuggestions();
     state.composeDate = null;
     state.draft = null;
     elements.composeDialog.close();
@@ -2278,7 +3283,8 @@ async function startEditing(date) {
   state.draft = {
     date,
     fields: { ...entry.fields },
-    body: entry.body
+    body: entry.body,
+    savedLocation: entry.savedLocation || null
   };
   state.dirty = false;
   renderTimeline({ preserveScroll: true });
@@ -2301,6 +3307,7 @@ async function flushSave() {
   if (!state.dirty || !state.draft) return state.saveChain;
   const date = state.draft.date;
   const content = serializeDraft(state.draft);
+  const savedLocation = state.draft.savedLocation ? { ...state.draft.savedLocation } : null;
   state.dirty = false;
   setSaveStatus('saving', '保存中');
 
@@ -2308,8 +3315,11 @@ async function flushSave() {
     .catch(() => undefined)
     .then(async () => {
       try {
-        await dataSource.writeEntry(date, content);
-        const parsed = parseEntry(date, content);
+        const result = await dataSource.writeEntry(date, content, savedLocation);
+        const persistedLocation = result && Object.hasOwn(result, 'savedLocation')
+          ? result.savedLocation
+          : savedLocation;
+        const parsed = { ...parseEntry(date, content), savedLocation: persistedLocation };
         const entry = entryForDate(date);
         if (entry) Object.assign(entry, parsed);
         if (!state.dirty) setSaveStatus('saved', '已保存');
@@ -2347,8 +3357,8 @@ async function createEntry(date) {
     state.query = '';
     elements.searchInput.value = '';
     const template = createTemplate();
-    await dataSource.writeEntry(date, template);
-    const entry = parseEntry(date, template);
+    await dataSource.writeEntry(date, template, null);
+    const entry = { ...parseEntry(date, template), savedLocation: null };
     state.entries.push(entry);
     state.entries.sort((a, b) => b.date.localeCompare(a.date));
     rebuildEntryIndex();
@@ -2465,7 +3475,12 @@ function handleTimelineInput(event) {
   if (!state.draft) return;
   if (event.target.matches('[data-role="editor"]')) state.draft.body = event.target.value;
   const field = event.target.dataset.field;
-  if (field && Object.hasOwn(state.draft.fields, field)) state.draft.fields[field] = event.target.value;
+  if (field && Object.hasOwn(state.draft.fields, field)) {
+    state.draft.fields[field] = event.target.value;
+    if (field === '地点' && !savedLocationMatchesText(state.draft.savedLocation, event.target.value)) {
+      state.draft.savedLocation = null;
+    }
+  }
   markDirty();
 }
 
@@ -2577,12 +3592,131 @@ function bindEvents() {
     openSettings();
   });
   elements.closeSettingsButton.addEventListener('click', () => elements.settingsDialog.close());
+  elements.closeLocationMapButton.addEventListener('click', closeLocationMap);
+  elements.locationMapDialog.addEventListener('close', () => {
+    state.locationMapRequest += 1;
+    state.locationMapLoading = false;
+    state.locationMapUrl = '';
+    void dataSource.cancelLocationMap().catch(() => undefined);
+  });
+  elements.locationMapView.addEventListener('click', (event) => {
+    const page = event.target.closest('[data-location-map-page]')?.dataset.locationMapPage;
+    if (page !== undefined) {
+      changeLocationMapPage(Number(page));
+      return;
+    }
+    const point = event.target.closest('[data-location-map-point]')?.dataset.locationMapPoint;
+    if (point !== undefined) {
+      openLocationMapPoint(Number(point));
+      return;
+    }
+    if (event.target.closest('[data-location-map-retry]')) {
+      void loadLocationMapPage();
+      return;
+    }
+    if (event.target.closest('[data-location-map-settings]')) {
+      closeLocationMap();
+      openSettings();
+    }
+  });
+  elements.closeLocationMigrationButton.addEventListener('click', () => elements.locationMigrationDialog.close());
+  elements.locationMigrationDialog.addEventListener('close', () => {
+    if (state.activeView === 'analysis') void loadAnalysisView();
+  });
+  elements.locationMigrationView.addEventListener('submit', (event) => {
+    if (event.target.matches('[data-migration-search]')) {
+      event.preventDefault();
+      void searchLocationMigrationCandidates();
+      return;
+    }
+    if (event.target.matches('[data-migration-apply]')) {
+      event.preventDefault();
+      void applySelectedLocationMigration();
+    }
+  });
+  elements.locationMigrationView.addEventListener('input', (event) => {
+    if (event.target.name === 'query') state.locationMigrationQuery = event.target.value;
+    if (event.target.name === 'city') {
+      state.locationMigrationCity = event.target.value.replace(/\D/g, '').slice(0, 6);
+      event.target.value = state.locationMigrationCity;
+    }
+    if (event.target.name === 'startDate') state.locationMigrationStartDate = event.target.value;
+    if (event.target.name === 'endDate') state.locationMigrationEndDate = event.target.value;
+  });
+  elements.locationMigrationView.addEventListener('change', (event) => {
+    if (event.target.name === 'scope') {
+      state.locationMigrationScope = event.target.value;
+      renderLocationMigration();
+    }
+    if (event.target.name === 'singleDate') state.locationMigrationDate = event.target.value;
+  });
+  elements.locationMigrationView.addEventListener('click', (event) => {
+    const groupKey = event.target.closest('[data-migration-group]')?.dataset.migrationGroup;
+    if (groupKey) {
+      const group = state.locationMigration?.groups.find((item) => item.sourceKey === groupKey);
+      resetLocationMigrationResolver(group);
+      renderLocationMigration();
+      return;
+    }
+    const candidateIndex = event.target.closest('[data-migration-candidate]')?.dataset.migrationCandidate;
+    if (candidateIndex !== undefined) {
+      state.locationMigrationSelectedIndex = Number(candidateIndex);
+      state.locationMigrationError = '';
+      renderLocationMigration();
+      return;
+    }
+    const previewIndex = event.target.closest('[data-migration-preview]')?.dataset.migrationPreview;
+    if (previewIndex !== undefined) {
+      const candidate = state.locationMigrationCandidates[Number(previewIndex)];
+      if (candidate) void dataSource.previewLocation(candidate).catch((error) => showSnackbar(error.message));
+      return;
+    }
+    if (event.target.closest('[data-migration-skip]')) {
+      void skipActiveLocationMigration();
+      return;
+    }
+    if (event.target.closest('[data-migration-refresh]')) {
+      void loadLocationMigration({ preserveGroup: true });
+      return;
+    }
+    if (event.target.closest('[data-migration-reset-skips]')) {
+      void resetLocationMigrationSkips();
+      return;
+    }
+    if (event.target.closest('[data-migration-undo]')) {
+      void undoLatestLocationMigration();
+      return;
+    }
+    if (event.target.closest('[data-migration-settings]')) {
+      elements.locationMigrationDialog.close();
+      openSettings();
+    }
+  });
+  elements.passwordStoreSelect.addEventListener('change', () => {
+    void setPasswordStore(elements.passwordStoreSelect.value);
+  });
+  elements.saveAmapKeyButton.addEventListener('click', () => void saveAmapKey());
+  elements.clearAmapKeyButton.addEventListener('click', () => void clearAmapKey());
+  elements.amapKeyInput.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    void saveAmapKey();
+  });
   elements.navigatorButton.addEventListener('click', () => void setNavigatorVisibility(!state.showNavigator));
   elements.closeNavigatorButton.addEventListener('click', () => void setNavigatorVisibility(false));
   elements.navigatorToggle.addEventListener('change', () => void setNavigatorVisibility(elements.navigatorToggle.checked));
   elements.zoomInput.addEventListener('input', () => scheduleZoom(elements.zoomInput.value));
   elements.zoomOutButton.addEventListener('click', () => scheduleZoom(state.zoom - 5));
   elements.zoomInButton.addEventListener('click', () => scheduleZoom(state.zoom + 5));
+  elements.backgroundTransparencyInput.addEventListener('input', () => {
+    scheduleBackgroundTransparency(elements.backgroundTransparencyInput.value);
+  });
+  elements.backgroundTransparencyDownButton.addEventListener('click', () => {
+    scheduleBackgroundTransparency(state.backgroundTransparency - BACKGROUND_TRANSPARENCY_STEP);
+  });
+  elements.backgroundTransparencyUpButton.addEventListener('click', () => {
+    scheduleBackgroundTransparency(state.backgroundTransparency + BACKGROUND_TRANSPARENCY_STEP);
+  });
   elements.darkModeToggle.addEventListener('change', () => void setDarkMode(elements.darkModeToggle.checked));
   elements.newButton.addEventListener('click', openDateDialog);
   elements.cancelDateButton.addEventListener('click', () => elements.dateDialog.close());
@@ -2594,6 +3728,19 @@ function bindEvents() {
     void createEntry(date);
   });
   elements.composeForm.addEventListener('input', handleComposeInput);
+  elements.composeLocationInput.addEventListener('keydown', handleLocationSearchKeydown);
+  elements.composeLocationInput.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (!elements.composeLocationSuggestions.matches(':focus-within')) closeLocationSuggestions();
+    }, 120);
+  });
+  elements.composeLocationSuggestions.addEventListener('click', (event) => {
+    const option = event.target.closest('[data-location-index]');
+    if (option) selectLocationCandidate(Number(option.dataset.locationIndex));
+  });
+  elements.composeLocationMapButton.addEventListener('click', () => {
+    if (state.composeDate) void openSavedLocation(state.composeDate);
+  });
   elements.composeEditor.addEventListener('keydown', handleComposeEditorKeydown);
   elements.composeToolbar.addEventListener('click', (event) => {
     const button = event.target.closest('[data-markdown]');
@@ -2662,11 +3809,29 @@ function bindEvents() {
       void loadAnalysisView();
       return;
     }
+    if (event.target.closest('[data-location-migration-open]')) {
+      openLocationMigration();
+      return;
+    }
+    if (event.target.closest('[data-location-map-open]')) {
+      openLocationMap();
+      return;
+    }
     const month = event.target.closest('[data-analysis-month]')?.dataset.analysisMonth;
     if (month) {
       state.analysisStartDate = `${month}-01`;
       state.analysisEndDate = analysisMonthEnd(month);
       void loadAnalysisView();
+      return;
+    }
+    const location = event.target.closest('[data-analysis-location]')?.dataset.analysisLocation;
+    if (location) {
+      void setActiveView('diary').then((changed) => {
+        if (!changed) return;
+        elements.searchInput.value = location;
+        scheduleSearch();
+        elements.searchInput.focus();
+      });
       return;
     }
     const term = event.target.closest('[data-analysis-term]')?.dataset.analysisTerm;
@@ -2813,6 +3978,11 @@ function bindEvents() {
   elements.closeSidebarButton.addEventListener('click', closeSidebar);
   elements.scrim.addEventListener('click', closeSidebar);
 
+  document.addEventListener('click', (event) => {
+    const location = event.target.closest('[data-location-date]');
+    if (location) void openSavedLocation(location.dataset.locationDate);
+  });
+
   document.addEventListener('keydown', (event) => {
     if (elements.imageDialog.open && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
       event.preventDefault();
@@ -2858,16 +4028,24 @@ function bindEvents() {
 }
 
 async function initialize() {
+  document.documentElement.dataset.platform = desktop?.platform || 'web';
+  const applePlatform = desktop
+    ? desktop.platform === 'darwin'
+    : /^(?:Mac|iPhone|iPad|iPod)/.test(navigator.platform);
+  elements.searchShortcut.textContent = applePlatform ? '⌘K' : 'Ctrl K';
   bindEvents();
   desktop?.onAnalysisProgress?.(updateAnalysisProgress);
   setSaveStatus('', '就绪');
   try {
     const config = await dataSource.getConfig();
     state.zoom = Number(config.zoom) || 110;
+    state.backgroundTransparency = Number(config.backgroundTransparency) || 0;
     state.darkMode = config.darkMode === true;
     state.showNavigator = config.showNavigator === true;
+    applyAmapConfig(config);
     state.directoryPath = config.directoryPath || '';
     updateZoomDisplay(state.zoom);
+    updateBackgroundTransparencyDisplay(state.backgroundTransparency);
     applyDarkMode();
     applyNavigatorVisibility();
     const status = await dataSource.status();

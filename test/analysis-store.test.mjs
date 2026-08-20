@@ -8,9 +8,11 @@ import {
   ANALYSIS_DIRECTORY_NAME,
   DiaryAnalysisStore,
   analyzeDiaryContent,
-  cleanMarkdownForAnalysis
+  cleanMarkdownForAnalysis,
+  extractDiaryLocation
 } from '../electron/analysis-store.mjs';
 import { AnalysisService } from '../electron/analysis-service.mjs';
+import { DiaryLocationStore } from '../electron/location-store.mjs';
 
 const workspaceRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -24,6 +26,96 @@ test('cleans Markdown for analysis without changing or indexing frontmatter', ()
   assert.match(cleaned, /项目记录/);
   assert.equal(analysis.termCounts.get('项目'), 2);
   assert.equal(analyzeDiaryContent('项目复盘与阅读。').termCounts.get('复盘'), 1);
+  assert.equal(extractDiaryLocation('---\n地点: 天安门广场\n---\n正文'), '天安门广场');
+  assert.equal(extractDiaryLocation('---\n地点: "上海 图书馆"\n---\n正文'), '上海 图书馆');
+  assert.equal(extractDiaryLocation('---\n地点: 不应读取\n--- 不是结束标记\n正文'), '');
+  assert.equal(extractDiaryLocation('没有 Frontmatter 的正文'), '');
+});
+
+test('reports frontmatter locations and enriches confirmed coordinates from the location database', async () => {
+  const temporary = await mkdtemp(join(workspaceRoot, '.analysis-location-test-'));
+  const diaryRoot = join(temporary, 'Diary');
+  const analysisStore = new DiaryAnalysisStore(diaryRoot);
+  let locationStore;
+  try {
+    await mkdir(join(diaryRoot, '2026'), { recursive: true });
+    const entries = [
+      ['2026-08-01', '天安门广场', '北京散步。'],
+      ['2026-08-02', '天安门广场', '再次散步。'],
+      ['2026-08-03', '上海图书馆', '阅读。'],
+      ['2026-08-04', '', '在家休息。']
+    ];
+    for (const [date, place, body] of entries) {
+      await writeFile(
+        join(diaryRoot, '2026', `${date}.md`),
+        `---\n时间: ${date} 12:00\n地点:${place ? ` ${place}` : ''}\n---\n\n${body}`,
+        'utf8'
+      );
+    }
+    locationStore = new DiaryLocationStore(diaryRoot);
+    locationStore.save('2026-08-01', {
+      provider: 'amap', poiId: 'beijing-1', displayName: '天安门广场', address: '东长安街',
+      district: '北京市东城区', adcode: '110101', longitude: 116.397, latitude: 39.908,
+      coordinateSystem: 'gcj02'
+    });
+    locationStore.save('2026-08-02', {
+      provider: 'amap', poiId: 'beijing-1', displayName: '天安门广场', address: '东长安街',
+      district: '北京市东城区', adcode: '110101', longitude: 116.397, latitude: 39.908,
+      coordinateSystem: 'gcj02'
+    });
+    locationStore.save('2026-08-03', {
+      provider: 'amap', poiId: 'shanghai-1', displayName: '上海图书馆', address: '淮海中路',
+      district: '上海市徐汇区', adcode: '310104', longitude: 121.443, latitude: 31.211,
+      coordinateSystem: 'gcj02'
+    });
+    locationStore.save('2026-08-04', {
+      provider: 'amap', poiId: 'stale-1', displayName: '旧地点', address: '已经从日记中移除',
+      district: '旧行政区', adcode: '', longitude: 120, latitude: 30,
+      coordinateSystem: 'gcj02'
+    });
+    locationStore.close();
+    locationStore = null;
+
+    await analysisStore.synchronize();
+    const insights = await analysisStore.insights();
+    assert.deepEqual(insights.locations.summary, {
+      locationEntryCount: 3,
+      uniqueLocationCount: 2,
+      geocodedEntryCount: 3,
+      unresolvedEntryCount: 0,
+      mappableEntryCount: 3,
+      uniqueCoordinateCount: 2,
+      uniqueDistrictCount: 2,
+      coverageRate: 0.75,
+      geocodedRate: 1
+    });
+    assert.deepEqual(insights.locations.topLocations[0], {
+      name: '天安门广场', entryCount: 2, geocodedEntryCount: 2
+    });
+    assert.deepEqual(insights.locations.districts[0], { name: '北京市东城区', entryCount: 2 });
+    assert.deepEqual(insights.locations.mapPoints[0], {
+      name: '天安门广场',
+      sourceNames: ['天安门广场'],
+      address: '东长安街',
+      district: '北京市东城区',
+      longitude: 116.397,
+      latitude: 39.908,
+      coordinateSystem: 'gcj02',
+      entryCount: 2,
+      firstDate: '2026-08-01',
+      lastDate: '2026-08-02'
+    });
+    assert.equal(insights.locations.coordinateDatabase.available, true);
+
+    const filtered = await analysisStore.insights({ startDate: '2026-08-03', endDate: '2026-08-04' });
+    assert.equal(filtered.locations.summary.locationEntryCount, 1);
+    assert.equal(filtered.locations.topLocations[0].name, '上海图书馆');
+    assert.equal(filtered.locations.mapPoints.length, 1);
+  } finally {
+    locationStore?.close();
+    analysisStore.close();
+    await rm(temporary, { recursive: true, force: true });
+  }
 });
 
 test('builds and incrementally updates a SQLite analysis index beside the diary', async () => {

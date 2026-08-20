@@ -59,27 +59,62 @@ function chunk(type, data) {
   return Buffer.concat([length, name, data, checksum]);
 }
 
-const header = Buffer.alloc(13);
-header.writeUInt32BE(SIZE, 0);
-header.writeUInt32BE(SIZE, 4);
-header[8] = 8;
-header[9] = 6;
+function encodePng(size, rgba) {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header[8] = 8;
+  header[9] = 6;
 
-const scanlines = Buffer.alloc((SIZE * 4 + 1) * SIZE);
-for (let y = 0; y < SIZE; y += 1) {
-  const target = y * (SIZE * 4 + 1);
-  scanlines[target] = 0;
-  pixels.copy(scanlines, target + 1, y * SIZE * 4, (y + 1) * SIZE * 4);
+  const scanlines = Buffer.alloc((size * 4 + 1) * size);
+  for (let y = 0; y < size; y += 1) {
+    const target = y * (size * 4 + 1);
+    scanlines[target] = 0;
+    rgba.copy(scanlines, target + 1, y * size * 4, (y + 1) * size * 4);
+  }
+
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(scanlines, { level: 9 })),
+    chunk('IEND', Buffer.alloc(0))
+  ]);
 }
 
-const png = Buffer.concat([
-  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-  chunk('IHDR', header),
-  chunk('IDAT', deflateSync(scanlines, { level: 9 })),
-  chunk('IEND', Buffer.alloc(0))
-]);
+function resizeNearest(source, sourceSize, targetSize) {
+  const target = Buffer.alloc(targetSize * targetSize * 4);
+  for (let y = 0; y < targetSize; y += 1) {
+    for (let x = 0; x < targetSize; x += 1) {
+      const sourceX = Math.floor(x * sourceSize / targetSize);
+      const sourceY = Math.floor(y * sourceSize / targetSize);
+      const sourceOffset = (sourceY * sourceSize + sourceX) * 4;
+      const targetOffset = (y * targetSize + x) * 4;
+      source.copy(target, targetOffset, sourceOffset, sourceOffset + 4);
+    }
+  }
+  return target;
+}
 
-const target = join(ROOT, 'build', 'icon.png');
-await mkdir(dirname(target), { recursive: true });
-await writeFile(target, png);
-console.log(`Generated ${target}`);
+function createIco(png) {
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(1, 2);
+  header.writeUInt16LE(1, 4);
+  const entry = Buffer.alloc(16);
+  entry[0] = 0;
+  entry[1] = 0;
+  entry.writeUInt16LE(1, 4);
+  entry.writeUInt16LE(32, 6);
+  entry.writeUInt32LE(png.length, 8);
+  entry.writeUInt32LE(header.length + entry.length, 12);
+  return Buffer.concat([header, entry, png]);
+}
+
+const png = encodePng(SIZE, pixels);
+const windowsPng = encodePng(256, resizeNearest(pixels, SIZE, 256));
+const targets = [
+  [join(ROOT, 'build', 'icon.png'), png],
+  [join(ROOT, 'build', 'icon.ico'), createIco(windowsPng)]
+];
+await mkdir(dirname(targets[0][0]), { recursive: true });
+await Promise.all(targets.map(([target, data]) => writeFile(target, data)));
+console.log(`Generated ${targets.map(([target]) => target).join(' and ')}`);

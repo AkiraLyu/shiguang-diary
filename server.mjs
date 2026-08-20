@@ -1,8 +1,22 @@
 import { createServer } from 'node:http';
-import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AnalysisService } from './electron/analysis-service.mjs';
+import {
+  DIARY_IMAGE_MIME_TYPES,
+  DIARY_IO_CONCURRENCY,
+  MAX_DIARY_CONTENT_BYTES,
+  MAX_DIARY_IMAGE_BYTES,
+  SearchTextCache,
+  diaryEntryPath,
+  extractDiaryImages,
+  isValidDiaryDate as isValidDate,
+  listDiaryDates,
+  mapWithConcurrency,
+  resolveDiaryImagePath,
+  writeFileAtomically
+} from './electron/diary-files.mjs';
 import { listTrashEntries, moveEntryToTrash, restoreTrashEntry } from './electron/trash-store.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -10,14 +24,7 @@ const PUBLIC_ROOT = join(ROOT, 'public');
 const DIARY_ROOT = join(ROOT, 'Diary');
 const PORT = Number.parseInt(process.env.PORT || '4173', 10);
 const HOST = process.env.HOST || '127.0.0.1';
-const MAX_BODY_SIZE = 2 * 1024 * 1024;
-const MAX_SEARCH_CACHE_SIZE = 64 * 1024 * 1024;
-
-const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
-const YEAR_PATTERN = /^\d{4}$/;
-const SAFE_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif']);
-const searchTextCache = new Map();
-let searchTextCacheSize = 0;
+const searchTextCache = new SearchTextCache();
 let trashMutationChain = Promise.resolve();
 const analysisService = new AnalysisService(DIARY_ROOT);
 
@@ -35,87 +42,28 @@ function queueTrashMutation(task) {
   return result;
 }
 
-function cachedSearchText(date) {
-  const cached = searchTextCache.get(date);
-  if (!cached) return null;
-  searchTextCache.delete(date);
-  searchTextCache.set(date, cached);
-  return cached.text;
-}
-
-function cacheSearchText(date, text) {
-  const existing = searchTextCache.get(date);
-  if (existing) searchTextCacheSize -= existing.size;
-  searchTextCache.delete(date);
-  const size = Buffer.byteLength(text, 'utf8');
-  if (size > MAX_SEARCH_CACHE_SIZE) return;
-  while (searchTextCacheSize + size > MAX_SEARCH_CACHE_SIZE && searchTextCache.size) {
-    const oldestDate = searchTextCache.keys().next().value;
-    const oldest = searchTextCache.get(oldestDate);
-    searchTextCache.delete(oldestDate);
-    searchTextCacheSize -= oldest.size;
-  }
-  searchTextCache.set(date, { text, size });
-  searchTextCacheSize += size;
-}
-
-function deleteCachedSearchText(date) {
-  const cached = searchTextCache.get(date);
-  if (cached) searchTextCacheSize -= cached.size;
-  searchTextCache.delete(date);
-}
-
 const MIME_TYPES = {
+  ...Object.fromEntries(DIARY_IMAGE_MIME_TYPES),
   '.css': 'text/css; charset=utf-8',
   '.html': 'text/html; charset=utf-8',
-  '.avif': 'image/avif',
-  '.gif': 'image/gif',
-  '.jpeg': 'image/jpeg',
   '.js': 'text/javascript; charset=utf-8',
-  '.jpg': 'image/jpeg',
   '.json': 'application/json; charset=utf-8',
-  '.png': 'image/png',
   '.svg': 'image/svg+xml',
-  '.webp': 'image/webp',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
 
-function isValidDate(date) {
-  const match = DATE_PATTERN.exec(date);
-  if (!match) return false;
-  const [, year, month, day] = match;
-  const parsed = new Date(`${date}T00:00:00Z`);
-  return (
-    !Number.isNaN(parsed.getTime()) &&
-    parsed.getUTCFullYear() === Number(year) &&
-    parsed.getUTCMonth() + 1 === Number(month) &&
-    parsed.getUTCDate() === Number(day)
-  );
-}
-
 function entryPath(date) {
-  if (!isValidDate(date)) return null;
-  const year = date.slice(0, 4);
-  return join(DIARY_ROOT, year, `${date}.md`);
-}
-
-function diaryImagePath(date, source) {
-  if (!isValidDate(date) || typeof source !== 'string' || !source || /^[a-z]+:/i.test(source)) return null;
   try {
-    const root = resolve(DIARY_ROOT);
-    const relative = decodeURIComponent(source.split('#')[0].split('?')[0]);
-    const target = resolve(dirname(entryPath(date)), relative);
-    if (target !== root && !target.startsWith(`${root}${sep}`)) return null;
-    const extension = extname(target).toLowerCase();
-    if (!SAFE_IMAGE_EXTENSIONS.has(extension)) return null;
-    const mimeType = MIME_TYPES[extension];
-    if (!mimeType?.startsWith('image/')) return null;
-    return { target, mimeType };
+    return diaryEntryPath(DIARY_ROOT, date);
   } catch {
     return null;
   }
+}
+
+function diaryImagePath(date, source) {
+  return resolveDiaryImagePath(DIARY_ROOT, date, source);
 }
 
 function sendJson(response, status, data) {
@@ -135,7 +83,7 @@ async function readBody(request) {
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > MAX_BODY_SIZE) {
+    if (size > MAX_DIARY_CONTENT_BYTES) {
       const error = new Error('日记内容不能超过 2 MB');
       error.status = 413;
       throw error;
@@ -146,93 +94,14 @@ async function readBody(request) {
 }
 
 async function listEntries() {
-  await mkdir(DIARY_ROOT, { recursive: true });
-  const years = await readdir(DIARY_ROOT, { withFileTypes: true });
-  const results = await Promise.all(
-    years
-      .filter((item) => item.isDirectory() && YEAR_PATTERN.test(item.name))
-      .map(async (year) => {
-        const files = await readdir(join(DIARY_ROOT, year.name), { withFileTypes: true });
-        return files
-          .filter((file) => file.isFile() && file.name.endsWith('.md'))
-          .map((file) => file.name.slice(0, -3))
-          .filter((date) => date.startsWith(`${year.name}-`) && isValidDate(date));
-      })
-  );
-  const dates = results.flat().sort((a, b) => b.localeCompare(a));
-  const available = new Set(dates);
-  for (const date of searchTextCache.keys()) {
-    if (!available.has(date)) deleteCachedSearchText(date);
-  }
+  const dates = await listDiaryDates(DIARY_ROOT, { create: true, descending: true });
+  searchTextCache.prune(dates);
   return dates;
-}
-
-function summarizeEntry(date, content) {
-  const normalized = content.replace(/\r\n/g, '\n');
-  const fields = { weather: '', location: '' };
-  let body = normalized;
-  if (normalized.startsWith('---\n')) {
-    const closing = normalized.indexOf('\n---', 4);
-    if (closing !== -1) {
-      const frontmatter = normalized.slice(4, closing).split('\n');
-      for (const line of frontmatter) {
-        const colon = line.indexOf(':');
-        if (colon === -1) continue;
-        const key = line.slice(0, colon).trim();
-        const value = line.slice(colon + 1).trim();
-        if (key === '天气') fields.weather = value;
-        if (key === '地点') fields.location = value;
-      }
-      body = normalized.slice(closing + 4).replace(/^\n+/, '');
-    }
-  }
-  const excerpt = body
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/[#>*_`\[\]()!-]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 64);
-  return { date, ...fields, excerpt };
-}
-
-function extractDiaryImages(content) {
-  const pattern = /!\[([^\]]*)\]\((?:<([^>]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\)/g;
-  return [...String(content || '').matchAll(pattern)].map((match) => ({
-    alt: match[1] || '日记图片',
-    source: match[2] || match[3]
-  }));
-}
-
-async function listEntrySummaries() {
-  const entries = await listEntries();
-  return Promise.all(entries.map(async (date) => {
-    try {
-      return summarizeEntry(date, await readFile(entryPath(date), 'utf8'));
-    } catch (error) {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    }
-  })).then((items) => items.filter(Boolean));
-}
-
-async function mapWithConcurrency(items, limit, mapper) {
-  const results = new Array(items.length);
-  let cursor = 0;
-  async function worker() {
-    while (cursor < items.length) {
-      const index = cursor;
-      cursor += 1;
-      results[index] = await mapper(items[index], index);
-    }
-  }
-  const workerCount = Math.min(items.length, Math.max(1, limit));
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
-  return results;
 }
 
 async function listImageEntries() {
   const dates = await listEntries();
-  const entries = await mapWithConcurrency(dates, 12, async (date) => {
+  const entries = await mapWithConcurrency(dates, DIARY_IO_CONCURRENCY, async (date) => {
     try {
       const images = extractDiaryImages(await readFile(entryPath(date), 'utf8'));
       return images.length ? { date, images } : null;
@@ -248,13 +117,13 @@ async function searchEntries(query) {
   const needle = query.trim().toLocaleLowerCase('zh-CN').slice(0, 200);
   if (!needle) return listEntries();
   const entries = await listEntries();
-  const matches = await mapWithConcurrency(entries, 12, async (date) => {
+  const matches = await mapWithConcurrency(entries, DIARY_IO_CONCURRENCY, async (date) => {
     try {
-      let searchable = cachedSearchText(date);
+      let searchable = searchTextCache.get(date);
       if (!searchable) {
         const content = await readFile(entryPath(date), 'utf8');
         searchable = `${date}\n${content}`.toLocaleLowerCase('zh-CN');
-        cacheSearchText(date, searchable);
+        searchTextCache.set(date, searchable);
       }
       return searchable.includes(needle) ? date : null;
     } catch (error) {
@@ -295,7 +164,7 @@ async function handleApi(request, response, url) {
     }
     try {
       const content = await readFile(image.target);
-      if (content.length > 12 * 1024 * 1024) {
+      if (content.length > MAX_DIARY_IMAGE_BYTES) {
         sendError(response, 413, '图片不能超过 12 MB');
         return true;
       }
@@ -360,7 +229,7 @@ async function handleApi(request, response, url) {
   if (request.method === 'GET') {
     try {
       const content = await readFile(filePath, 'utf8');
-      cacheSearchText(date, `${date}\n${content}`.toLocaleLowerCase('zh-CN'));
+      searchTextCache.set(date, `${date}\n${content}`.toLocaleLowerCase('zh-CN'));
       sendJson(response, 200, { date, content });
     } catch (error) {
       if (error.code === 'ENOENT') sendError(response, 404, '日记不存在');
@@ -371,9 +240,8 @@ async function handleApi(request, response, url) {
 
   if (request.method === 'PUT') {
     const content = await readBody(request);
-    await mkdir(dirname(filePath), { recursive: true });
-    await writeFile(filePath, content, 'utf8');
-    cacheSearchText(date, `${date}\n${content}`.toLocaleLowerCase('zh-CN'));
+    await writeFileAtomically(filePath, content);
+    searchTextCache.set(date, `${date}\n${content}`.toLocaleLowerCase('zh-CN'));
     updateAnalysisDate(date);
     sendJson(response, 200, { date, saved: true });
     return true;
@@ -382,7 +250,7 @@ async function handleApi(request, response, url) {
   if (request.method === 'DELETE') {
     try {
       const result = await queueTrashMutation(() => moveEntryToTrash(DIARY_ROOT, date));
-      deleteCachedSearchText(date);
+      searchTextCache.delete(date);
       deleteAnalysisDate(date);
       sendJson(response, 200, result);
     } catch (error) {
@@ -457,4 +325,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   });
 }
 
-export { DIARY_ROOT, diaryImagePath, entryPath, isValidDate, listEntries, listEntrySummaries, safeStaticPath, searchEntries, summarizeEntry };
+export { DIARY_ROOT, diaryImagePath, entryPath, isValidDate, listEntries, safeStaticPath, searchEntries };

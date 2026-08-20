@@ -1,8 +1,16 @@
 .DS_Store
 node_modules/
+.location-store-test-*/
+.location-migration-test-*/
+.diary-files-test-*/
+.analysis-location-test-*/
 dist/
+pkg/
+src/
+*.pkg.tar.*
 .electron-test/
 .diary-trash/
 .shiguang/
 build/visual-test*.png
 *.log
+build/native/

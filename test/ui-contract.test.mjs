@@ -22,6 +22,20 @@ test('page ids are unique', async () => {
   assert.equal(new Set(ids).size, ids.length);
 });
 
+test('startup directory selection can create folders on Windows', async () => {
+  const [script, html, main] = await Promise.all([
+    readFile(join(root, 'public', 'app.js'), 'utf8'),
+    readFile(join(root, 'public', 'index.html'), 'utf8'),
+    readFile(join(root, 'electron', 'main.mjs'), 'utf8')
+  ]);
+  assert.match(html, /<h2>选择或创建 Diary 目录<\/h2>/);
+  assert.match(html, /id="welcomeChooseButton"[^>]*>选择或创建目录<\/button>/);
+  assert.match(main, /properties: \['openDirectory', 'createDirectory', 'promptToCreate'\]/);
+  assert.match(main, /await mkdir\(selectedRoot, \{ recursive: true \}\)/);
+  assert.match(main, /return \{ canceled: false, created, path: diaryRoot \}/);
+  assert.match(script, /if \(result\.created\) showSnackbar\('已创建并打开日记目录'\)/);
+});
+
 test('navigation and destructive actions keep their compact dialog layout', async () => {
   const [html, styles] = await Promise.all([
     readFile(join(root, 'public', 'index.html'), 'utf8'),
@@ -175,12 +189,19 @@ test('insights view uses the local SQLite analysis service without changing diar
   assert.match(html, /class="year-jump-button analysis-button" id="analysisButton"/);
   assert.match(html, /class="analysis-view hidden" id="analysisView"/);
   assert.match(script, /function renderAnalysis\(\)/);
+  assert.match(script, /function analysisLocationsHtml\(locations\)/);
+  assert.match(script, /data-analysis-location=/);
   assert.match(script, /dataSource\.getAnalysisInsights\(options\)/);
   assert.match(styles, /\.analysis-metrics\s*{/);
+  assert.match(styles, /\.analysis-location-layout\s*{/);
   assert.match(main, /ipcMain\.handle\('diary:analysis-insights'/);
   assert.match(preload, /getAnalysisInsights: \(options\) => ipcRenderer\.invoke\('diary:analysis-insights', options\)/);
   assert.match(store, /ANALYSIS_DATABASE_NAME = 'analysis\.sqlite3'/);
   assert.match(store, /stripLeadingFrontmatter/);
+  assert.match(store, /function locationInsights\(/);
+  assert.match(store, /CREATE TABLE IF NOT EXISTS document_locations/);
+  assert.match(store, /extractDiaryLocation\(content\)/);
+  assert.match(store, /LOCATION_DATABASE_NAME/);
   assert.doesNotMatch(store, /writeFile\(/);
 });
 
@@ -197,6 +218,32 @@ test('dark mode is visually configurable and persisted with desktop settings', a
   assert.match(styles, /:root\[data-theme='dark'\]\s*{/);
   assert.match(main, /darkMode: typeof value\.darkMode === 'boolean'/);
   assert.match(main, /nativeTheme\.themeSource = appConfig\.darkMode \? 'dark' : 'light'/);
+});
+
+test('background transparency keeps foreground opaque and uses native Windows acrylic', async () => {
+  const [script, html, styles, main] = await Promise.all([
+    readFile(join(root, 'public', 'app.js'), 'utf8'),
+    readFile(join(root, 'public', 'index.html'), 'utf8'),
+    readFile(join(root, 'public', 'styles.css'), 'utf8'),
+    readFile(join(root, 'electron', 'main.mjs'), 'utf8')
+  ]);
+  assert.match(html, /<strong>背景透明度<\/strong>[\s\S]*?id="backgroundTransparencyInput"[^>]*min="0" max="100"/);
+  assert.match(html, /支持时显示系统背景模糊，文字和图标保持清晰/);
+  assert.match(script, /setProperty\('--window-background-opacity', `\$\{100 - transparency\}%`\)/);
+  assert.match(script, /dataSource\.updateConfig\(\{ backgroundTransparency \}\)/);
+  assert.match(styles, /body\s*{[\s\S]*?background:\s*transparent;/);
+  assert.match(styles, /var\(--window-background-opacity\)/);
+  assert.doesNotMatch(styles, /\.app-shell\s*{[^}]*\bopacity\s*:/);
+  assert.match(main, /transparent:\s*true/);
+  assert.match(main, /frame:\s*!isWindows/);
+  assert.match(main, /backgroundColor:\s*'#00000000'/);
+  assert.match(main, /titleBarStyle:[^\n]*isWindows \? 'hidden'/);
+  assert.match(main, /titleBarOverlay: windowControlsOverlayOptions\(\)/);
+  assert.match(main, /backgroundMaterial: windowsBackgroundMaterial\(\)/);
+  assert.match(main, /setBackgroundMaterial\(windowsBackgroundMaterial\(\)\)/);
+  assert.match(styles, /env\(titlebar-area-width, 100vw\)/);
+  assert.match(main, /backgroundTransparency: normalizeBackgroundTransparency\(value\.backgroundTransparency\)/);
+  assert.doesNotMatch(main, /\.setOpacity\(/);
 });
 
 test('image viewer exposes zoom and previous-next controls', async () => {
@@ -228,4 +275,115 @@ test('desktop applies persisted zoom before and after the first navigation', asy
   assert.match(main, /zoomFactor: configuredZoomFactor/);
   assert.match(main, /webContents\.on\('did-finish-load', applyConfiguredZoom\)/);
   assert.match(main, /once\('ready-to-show',[\s\S]*applyConfiguredZoom\(\)/);
+});
+
+test('desktop restores the last normal window size after reopening maximized', async () => {
+  const [main, windowState] = await Promise.all([
+    readFile(join(root, 'electron', 'main.mjs'), 'utf8'),
+    readFile(join(root, 'electron', 'window-state.mjs'), 'utf8')
+  ]);
+  assert.match(main, /windowState: normalizeWindowState\(value\.windowState\)/);
+  assert.match(main, /width: initialWindowState\.width/);
+  assert.match(main, /height: initialWindowState\.height/);
+  assert.match(main, /if \(initialWindowState\.maximized\) window\.maximize\(\)/);
+  assert.match(main, /window\.on\('resize', scheduleSave\)/);
+  assert.match(main, /window\.on\('maximize', scheduleSave\)/);
+  assert.match(main, /window\.on\('unmaximize', scheduleSave\)/);
+  assert.match(windowState, /window\.getNormalBounds\(\)/);
+  assert.match(windowState, /maximized: window\.isMaximized\(\)/);
+});
+
+test('compose location search confirms an AMap candidate and stores coordinates outside frontmatter', async () => {
+  const [script, html, styles, main, preload, store, service] = await Promise.all([
+    readFile(join(root, 'public', 'app.js'), 'utf8'),
+    readFile(join(root, 'public', 'index.html'), 'utf8'),
+    readFile(join(root, 'public', 'styles.css'), 'utf8'),
+    readFile(join(root, 'electron', 'main.mjs'), 'utf8'),
+    readFile(join(root, 'electron', 'preload.cjs'), 'utf8'),
+    readFile(join(root, 'electron', 'location-store.mjs'), 'utf8'),
+    readFile(join(root, 'electron', 'location-service.mjs'), 'utf8')
+  ]);
+  assert.match(html, /id="composeLocationInput"[\s\S]*?role="combobox"[\s\S]*?aria-controls="composeLocationSuggestions"/);
+  assert.match(html, /id="composeLocationSuggestions" role="listbox"/);
+  assert.match(html, /<strong>高德地点搜索<\/strong>[\s\S]*?id="amapKeyInput"/);
+  assert.match(script, /dataSource\.searchLocations\(query\)/);
+  assert.match(script, /state\.draft\.savedLocation = \{ \.\.\.candidate \}/);
+  assert.match(script, /dataSource\.writeEntry\(date, content, savedLocation\)/);
+  assert.match(script, /data-location-date=/);
+  assert.match(styles, /\.location-suggestions\s*{/);
+  assert.match(main, /ipcMain\.handle\('diary:location-search'/);
+  assert.match(main, /ipcMain\.handle\('diary:location-open'/);
+  assert.match(html, /id="passwordStoreSelect"[\s\S]*?<option value="kwallet6">KWallet 6<\/option>/);
+  assert.match(main, /appendSwitch\('password-store', startupPasswordStore\)/);
+  assert.match(main, /safeStorage\.getSelectedStorageBackend\(\)/);
+  assert.match(main, /appConfig\.amapKeyEncrypted = encryptAmapKey\(value\)/);
+  assert.match(main, /\['basic_text', 'unknown'\]\.includes\(backend\)/);
+  assert.match(preload, /searchLocations: \(query\) => ipcRenderer\.invoke\('diary:location-search', query\)/);
+  assert.match(preload, /openEntryLocation: \(date\) => ipcRenderer\.invoke\('diary:location-open', date\)/);
+  assert.match(store, /LOCATION_DATABASE_NAME = 'locations\.sqlite3'/);
+  assert.match(service, /restapi\.amap\.com\/v3\/assistant\/inputtips/);
+  assert.match(service, /uri\.amap\.com\/marker/);
+  assert.match(script, /line\('地点', draft\.fields\.地点\)/);
+  assert.doesNotMatch(script, /line\('(经度|纬度|坐标|longitude|latitude)'/);
+});
+
+test('legacy location migration is SQLite-only, grouped, scoped, backed up, and undoable', async () => {
+  const [script, html, styles, main, preload, migration, store] = await Promise.all([
+    readFile(join(root, 'public', 'app.js'), 'utf8'),
+    readFile(join(root, 'public', 'index.html'), 'utf8'),
+    readFile(join(root, 'public', 'styles.css'), 'utf8'),
+    readFile(join(root, 'electron', 'main.mjs'), 'utf8'),
+    readFile(join(root, 'electron', 'preload.cjs'), 'utf8'),
+    readFile(join(root, 'electron', 'location-migration.mjs'), 'utf8'),
+    readFile(join(root, 'electron', 'location-store.mjs'), 'utf8')
+  ]);
+  assert.match(html, /id="locationMigrationDialog"[\s\S]*?不修改任何 Markdown 或 Frontmatter/);
+  assert.match(script, /function openLocationMigration\(\)/);
+  assert.match(script, /dataSource\.searchLocations\(\{[\s\S]*?cityLimit:/);
+  assert.match(script, /scope: locationMigrationScope\(\)/);
+  assert.match(script, /dataSource\.undoLocationMigration\(\)/);
+  assert.match(styles, /\.location-migration-workspace\s*\{/);
+  assert.match(styles, /\.location-migration-summary\s*\{/);
+  for (const channel of ['status', 'apply', 'skip', 'reset-skips', 'undo']) {
+    assert.match(main, new RegExp(`ipcMain\\.handle\\('diary:location-migration-${channel}'`));
+    assert.match(preload, new RegExp(`ipcRenderer\\.invoke\\('diary:location-migration-${channel}'`));
+  }
+  assert.match(migration, /await store\.backupTo\(backupPath\)/);
+  assert.match(migration, /await verifyTargets\(root, entries\)/);
+  assert.doesNotMatch(migration, /writeFile/);
+  assert.match(store, /CREATE TABLE IF NOT EXISTS migration_runs/);
+  assert.match(store, /CREATE TABLE IF NOT EXISTS migration_exclusions/);
+  assert.match(store, /DELETE FROM entry_locations WHERE migration_run_id = \?/);
+});
+
+test('insight coordinates open in a paged in-app AMap snapshot without exposing the key', async () => {
+  const [script, html, styles, main, preload, service] = await Promise.all([
+    readFile(join(root, 'public', 'app.js'), 'utf8'),
+    readFile(join(root, 'public', 'index.html'), 'utf8'),
+    readFile(join(root, 'public', 'styles.css'), 'utf8'),
+    readFile(join(root, 'electron', 'main.mjs'), 'utf8'),
+    readFile(join(root, 'electron', 'preload.cjs'), 'utf8'),
+    readFile(join(root, 'electron', 'location-service.mjs'), 'utf8')
+  ]);
+  assert.match(html, /id="locationMapDialog"[\s\S]*?<h2>地点地图<\/h2>/);
+  assert.doesNotMatch(html, /以 GCJ-02 坐标显示当前统计范围内已确认的地点/);
+  assert.match(html, /img-src[^;]*diary-map:/);
+  assert.match(script, /LOCATION_MAP_PAGE_SIZE = 10/);
+  assert.match(script, /data-location-map-open/);
+  assert.match(script, /dataSource\.createLocationMap\(points\)/);
+  assert.match(script, /function locationMapPointHtml\(/);
+  assert.match(script, /data-location-map-page=/);
+  assert.doesNotMatch(script, /每页最多显示 10 个高德标注|不发送日记正文|按现有地点字段与已确认坐标统计/);
+  assert.match(styles, /\.location-map-layout\s*\{/);
+  assert.match(styles, /\.location-map-marker\s*\{/);
+  assert.match(main, /scheme: 'diary-map'/);
+  assert.match(main, /protocol\.handle\('diary-map', handleDiaryMapRequest\)/);
+  assert.match(main, /ipcMain\.handle\('diary:location-map-create'/);
+  assert.match(main, /ipcMain\.handle\('diary:location-map-cancel'/);
+  assert.match(main, /authorizedLocationMapPoints\(value\)/);
+  assert.match(preload, /createLocationMap: \(points\) => ipcRenderer\.invoke\('diary:location-map-create', points\)/);
+  assert.match(preload, /cancelLocationMap: \(\) => ipcRenderer\.invoke\('diary:location-map-cancel'\)/);
+  assert.match(service, /restapi\.amap\.com\/v3\/staticmap/);
+  assert.match(service, /MAX_STATIC_MAP_POINTS = 10/);
+  assert.doesNotMatch(script, /snapshot\.key|createLocationMap\([^)]*key/);
 });

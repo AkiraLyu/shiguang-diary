@@ -1,30 +1,15 @@
 import { mkdir, readdir, rename, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { diaryEntryPath, isValidDiaryDate as isValidDate } from './diary-files.mjs';
 
 export const TRASH_DIRECTORY_NAME = '.Trash';
 export const TRASH_FILE_PATTERN = /^(\d{4}-\d{2}-\d{2})(?:\.(\d+))?\.md$/;
-
-function isValidDate(date) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
-  if (!match) return false;
-  const [, year, month, day] = match;
-  const parsed = new Date(`${date}T00:00:00Z`);
-  return !Number.isNaN(parsed.getTime())
-    && parsed.getUTCFullYear() === Number(year)
-    && parsed.getUTCMonth() + 1 === Number(month)
-    && parsed.getUTCDate() === Number(day);
-}
 
 export function parseTrashId(id) {
   if (typeof id !== 'string') return null;
   const match = TRASH_FILE_PATTERN.exec(id);
   if (!match || !isValidDate(match[1])) return null;
   return { id, date: match[1], sequence: Number(match[2] || 0) };
-}
-
-function activeEntryPath(diaryRoot, date) {
-  if (!isValidDate(date)) throw new Error('日期无效');
-  return join(diaryRoot, date.slice(0, 4), `${date}.md`);
 }
 
 function trashDirectory(diaryRoot) {
@@ -51,7 +36,7 @@ async function nextTrashTarget(diaryRoot, date) {
 }
 
 export async function moveEntryToTrash(diaryRoot, date) {
-  const source = activeEntryPath(diaryRoot, date);
+  const source = diaryEntryPath(diaryRoot, date);
   await mkdir(trashDirectory(diaryRoot), { recursive: true });
   const { id, target } = await nextTrashTarget(diaryRoot, date);
   await rename(source, target);
@@ -90,7 +75,7 @@ export async function listTrashEntries(diaryRoot) {
 export async function restoreTrashEntry(diaryRoot, id) {
   const parsed = parseTrashId(id);
   if (!parsed) throw new Error('回收文件无效');
-  const target = activeEntryPath(diaryRoot, parsed.date);
+  const target = diaryEntryPath(diaryRoot, parsed.date);
   if (await pathExists(target)) {
     const error = new Error('该日期已有日记，无法恢复');
     error.status = 409;

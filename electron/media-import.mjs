@@ -1,20 +1,27 @@
 import { constants } from 'node:fs';
 import { copyFile, mkdir, stat } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
+import { DIARY_IMAGE_MIME_TYPES } from './diary-files.mjs';
 
-export const IMPORTABLE_IMAGE_EXTENSIONS = Object.freeze(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif']);
+export const IMPORTABLE_IMAGE_EXTENSIONS = Object.freeze(
+  [...DIARY_IMAGE_MIME_TYPES.keys()].map((extension) => extension.slice(1))
+);
+
+const WINDOWS_RESERVED_FILENAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
 export function safeMediaFilename(filePath) {
   const original = basename(filePath);
   const extension = extname(original).toLowerCase();
   const rawStem = original.slice(0, Math.max(0, original.length - extname(original).length));
-  const stem = rawStem
+  const normalizedStem = rawStem
     .normalize('NFC')
     .replace(/[<>:"/\\|?*#%\u0000-\u001f]/g, '-')
     .replace(/\s+/g, ' ')
     .replace(/^\.+|\.+$/g, '')
     .trim()
+    .replace(/[. ]+$/g, '')
     .slice(0, 100) || 'image';
+  const stem = WINDOWS_RESERVED_FILENAME.test(normalizedStem) ? `_${normalizedStem}` : normalizedStem;
   return `${stem}${extension}`;
 }
 

@@ -1,15 +1,17 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, readdir, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { diaryEntryPath, isValidDiaryDate, listDiaryDates } from './diary-files.mjs';
+import { extractLocationMetadata, normalizeLocationKey } from './location-metadata.mjs';
+import { LOCATION_DATABASE_NAME, LOCATION_DIRECTORY_NAME } from './location-store.mjs';
 
 export const ANALYSIS_DIRECTORY_NAME = '.shiguang';
 export const ANALYSIS_DATABASE_NAME = 'analysis.sqlite3';
-export const ANALYSIS_SCHEMA_VERSION = 1;
-export const ANALYZER_VERSION = '3';
+export const ANALYSIS_SCHEMA_VERSION = 2;
+export const ANALYZER_VERSION = '4';
 
-const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
-const YEAR_PATTERN = /^\d{4}$/;
 const MAX_TERM_LENGTH = 40;
 const TOP_ASSOCIATION_TERMS = 30;
 
@@ -27,19 +29,14 @@ export const DEFAULT_STOP_WORDS = new Set([
 const wordSegmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' });
 const sentenceSegmenter = new Intl.Segmenter('zh-CN', { granularity: 'sentence' });
 
-export function isValidAnalysisDate(date) {
-  const match = DATE_PATTERN.exec(String(date || ''));
-  if (!match) return false;
-  const [, year, month, day] = match;
-  const parsed = new Date(`${date}T00:00:00Z`);
-  return !Number.isNaN(parsed.getTime())
-    && parsed.getUTCFullYear() === Number(year)
-    && parsed.getUTCMonth() + 1 === Number(month)
-    && parsed.getUTCDate() === Number(day);
-}
+export const isValidAnalysisDate = isValidDiaryDate;
 
 function stripLeadingFrontmatter(content) {
   return content.replace(/^---[ \t]*\n[\s\S]*?\n---[ \t]*(?:\n|$)/, '');
+}
+
+export function extractDiaryLocation(content) {
+  return extractLocationMetadata(content).sourceLabel;
 }
 
 export function cleanMarkdownForAnalysis(content) {
@@ -143,26 +140,6 @@ export function analyzeDiaryContent(content) {
   };
 }
 
-async function listDiaryDates(diaryRoot) {
-  await mkdir(diaryRoot, { recursive: true });
-  const years = await readdir(diaryRoot, { withFileTypes: true });
-  const groups = await Promise.all(years
-    .filter((entry) => entry.isDirectory() && YEAR_PATTERN.test(entry.name))
-    .map(async (year) => {
-      const entries = await readdir(join(diaryRoot, year.name), { withFileTypes: true });
-      return entries
-        .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
-        .map((entry) => entry.name.slice(0, -3))
-        .filter((date) => date.startsWith(`${year.name}-`) && isValidAnalysisDate(date));
-    }));
-  return groups.flat().sort();
-}
-
-function datePath(diaryRoot, date) {
-  if (!isValidAnalysisDate(date)) throw new Error('日期无效');
-  return join(diaryRoot, date.slice(0, 4), `${date}.md`);
-}
-
 function contentHash(content) {
   return createHash('sha256').update(content).digest('hex');
 }
@@ -224,6 +201,152 @@ function round(value, digits = 1) {
   return Math.round(Number(value || 0) * factor) / factor;
 }
 
+function readConfirmedLocations(diaryRoot, startDate, endDate) {
+  const databasePath = join(diaryRoot, LOCATION_DIRECTORY_NAME, LOCATION_DATABASE_NAME);
+  if (!existsSync(databasePath)) return { available: false, path: databasePath, rows: [] };
+  let database;
+  try {
+    database = new DatabaseSync(databasePath, { readOnly: true });
+    const columns = new Set(database.prepare('PRAGMA table_info(entry_locations)').all().map((row) => row.name));
+    const sourceKeyColumn = columns.has('source_key') ? 'source_key' : 'display_name';
+    const range = dateRange(startDate, endDate, 'entry_date');
+    const rows = database.prepare(`
+      SELECT
+        entry_date AS date,
+        display_name AS name,
+        ${sourceKeyColumn} AS sourceKey,
+        address,
+        district,
+        adcode,
+        longitude,
+        latitude,
+        coordinate_system AS coordinateSystem
+      FROM entry_locations ${range.sql}
+      ORDER BY entry_date
+    `).all(...range.values);
+    return { available: true, path: databasePath, rows };
+  } catch (error) {
+    console.warn('Failed to read location coordinates for insights:', error.message);
+    return { available: false, path: databasePath, rows: [] };
+  } finally {
+    database?.close();
+  }
+}
+
+function locationInsights({ database, diaryRoot, startDate, endDate, entryCount }) {
+  const range = dateRange(startDate, endDate, 'date');
+  const rows = database.prepare(`
+    SELECT date, location_name AS name
+    FROM document_locations ${range.sql}
+    ORDER BY date
+  `).all(...range.values);
+  const locationsByDate = new Map(rows.map((row) => [row.date, row.name]));
+  const counts = new Map();
+  for (const row of rows) counts.set(row.name, (counts.get(row.name) || 0) + 1);
+
+  const confirmed = readConfirmedLocations(diaryRoot, startDate, endDate);
+  const confirmedRows = confirmed.rows.filter((row) => (
+    normalizeLocationKey(locationsByDate.get(row.date)) === normalizeLocationKey(row.sourceKey)
+  ));
+  const confirmedCounts = new Map();
+  const districtCounts = new Map();
+  const coordinateGroups = new Map();
+  for (const row of confirmedRows) {
+    const name = locationsByDate.get(row.date);
+    confirmedCounts.set(name, (confirmedCounts.get(name) || 0) + 1);
+    const district = normalizeLocationKey(row.district);
+    if (district) districtCounts.set(district, (districtCounts.get(district) || 0) + 1);
+    const longitude = Number(row.longitude);
+    const latitude = Number(row.latitude);
+    if (
+      row.coordinateSystem !== 'gcj02'
+      || !Number.isFinite(longitude)
+      || longitude < -180
+      || longitude > 180
+      || !Number.isFinite(latitude)
+      || latitude < -90
+      || latitude > 90
+    ) continue;
+    const identity = `${longitude.toFixed(6)},${latitude.toFixed(6)}`;
+    if (!coordinateGroups.has(identity)) {
+      coordinateGroups.set(identity, {
+        longitude,
+        latitude,
+        coordinateSystem: 'gcj02',
+        canonicalNames: new Map(),
+        sourceNames: new Set(),
+        addresses: new Map(),
+        districts: new Map(),
+        dates: []
+      });
+    }
+    const group = coordinateGroups.get(identity);
+    group.canonicalNames.set(row.name, (group.canonicalNames.get(row.name) || 0) + 1);
+    group.sourceNames.add(name);
+    if (row.address) group.addresses.set(row.address, (group.addresses.get(row.address) || 0) + 1);
+    if (row.district) group.districts.set(row.district, (group.districts.get(row.district) || 0) + 1);
+    group.dates.push(row.date);
+  }
+
+  const mostFrequent = (counts, fallback = '') => [...counts]
+    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0], 'zh-CN'))[0]?.[0] || fallback;
+  const mapPoints = [...coordinateGroups.values()].map((group) => {
+    const dates = group.dates.sort();
+    return {
+      name: mostFrequent(group.canonicalNames, [...group.sourceNames][0] || '日记地点'),
+      sourceNames: [...group.sourceNames].sort((left, right) => left.localeCompare(right, 'zh-CN')),
+      address: mostFrequent(group.addresses),
+      district: mostFrequent(group.districts),
+      longitude: group.longitude,
+      latitude: group.latitude,
+      coordinateSystem: group.coordinateSystem,
+      entryCount: dates.length,
+      firstDate: dates[0],
+      lastDate: dates.at(-1)
+    };
+  }).sort((left, right) => right.entryCount - left.entryCount
+    || left.name.localeCompare(right.name, 'zh-CN')
+    || left.longitude - right.longitude
+    || left.latitude - right.latitude);
+
+  const topLocations = [...counts]
+    .map(([name, count]) => ({
+      name,
+      entryCount: count,
+      geocodedEntryCount: confirmedCounts.get(name) || 0
+    }))
+    .sort((left, right) => right.entryCount - left.entryCount
+      || right.geocodedEntryCount - left.geocodedEntryCount
+      || left.name.localeCompare(right.name, 'zh-CN'))
+    .slice(0, 16);
+  const districts = [...districtCounts]
+    .map(([name, count]) => ({ name, entryCount: count }))
+    .sort((left, right) => right.entryCount - left.entryCount || left.name.localeCompare(right.name, 'zh-CN'))
+    .slice(0, 12);
+  const locationEntryCount = rows.length;
+  const geocodedEntryCount = confirmedRows.length;
+  return {
+    summary: {
+      locationEntryCount,
+      uniqueLocationCount: counts.size,
+      geocodedEntryCount,
+      unresolvedEntryCount: Math.max(0, locationEntryCount - geocodedEntryCount),
+      mappableEntryCount: mapPoints.reduce((total, point) => total + point.entryCount, 0),
+      uniqueCoordinateCount: mapPoints.length,
+      uniqueDistrictCount: districtCounts.size,
+      coverageRate: entryCount ? round(locationEntryCount / entryCount, 3) : 0,
+      geocodedRate: locationEntryCount ? round(geocodedEntryCount / locationEntryCount, 3) : 0
+    },
+    topLocations,
+    districts,
+    mapPoints,
+    coordinateDatabase: {
+      available: confirmed.available,
+      path: confirmed.path
+    }
+  };
+}
+
 export class DiaryAnalysisStore {
   constructor(diaryRoot) {
     if (typeof diaryRoot !== 'string' || !diaryRoot) throw new Error('日记目录无效');
@@ -272,7 +395,12 @@ export class DiaryAnalysisStore {
         count INTEGER NOT NULL CHECK (count > 0),
         PRIMARY KEY (date, term)
       );
+      CREATE TABLE IF NOT EXISTS document_locations (
+        date TEXT PRIMARY KEY REFERENCES documents(date) ON DELETE CASCADE,
+        location_name TEXT NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS terms_by_term ON terms(term, date);
+      CREATE INDEX IF NOT EXISTS document_locations_by_name ON document_locations(location_name, date);
       PRAGMA user_version = ${ANALYSIS_SCHEMA_VERSION};
     `);
     const analyzerVersion = database.prepare('SELECT value FROM metadata WHERE key = ?').get('analyzer_version')?.value;
@@ -289,7 +417,7 @@ export class DiaryAnalysisStore {
 
   async indexDate(date, { force = false } = {}) {
     const database = await this.open();
-    const target = datePath(this.diaryRoot, date);
+    const target = diaryEntryPath(this.diaryRoot, date);
     let details;
     try {
       details = await stat(target);
@@ -325,6 +453,7 @@ export class DiaryAnalysisStore {
     }
 
     const analysis = analyzeDiaryContent(content);
+    const locationName = extractDiaryLocation(content);
     const indexedAt = new Date().toISOString();
     const upsertDocument = database.prepare(`
       INSERT INTO documents(
@@ -361,6 +490,11 @@ export class DiaryAnalysisStore {
       );
       database.prepare('DELETE FROM terms WHERE date = ?').run(date);
       for (const [term, count] of analysis.termCounts) insertTerm.run(date, term, count);
+      database.prepare('DELETE FROM document_locations WHERE date = ?').run(date);
+      if (locationName) {
+        database.prepare('INSERT INTO document_locations(date, location_name) VALUES (?, ?)')
+          .run(date, locationName);
+      }
       database.exec('COMMIT;');
     } catch (error) {
       database.exec('ROLLBACK;');
@@ -485,6 +619,13 @@ export class DiaryAnalysisStore {
       entryCount,
       topTerms
     });
+    const locations = locationInsights({
+      database,
+      diaryRoot: this.diaryRoot,
+      startDate,
+      endDate,
+      entryCount
+    });
     const indexedEntries = numberValue(database.prepare('SELECT COUNT(*) AS count FROM documents').get().count);
     const synchronizedAt = database.prepare("SELECT value FROM metadata WHERE key = 'last_synchronized_at'").get()?.value || null;
 
@@ -517,6 +658,7 @@ export class DiaryAnalysisStore {
       },
       monthly,
       weekdays,
+      locations,
       topTerms,
       associations
     };

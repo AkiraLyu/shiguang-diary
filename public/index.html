@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta id="themeColorMeta" name="theme-color" content="#f8f7fb" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: diary-image:; connect-src 'self'; font-src 'self';" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: diary-image: diary-map:; connect-src 'self'; font-src 'self';" />
     <title>拾光日记</title>
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="./vendor/katex/katex.min.css" />
@@ -31,7 +31,7 @@
         <label class="search-box">
           <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
           <input id="searchInput" type="search" placeholder="搜索日记" disabled />
-          <kbd>⌘K</kbd>
+          <kbd id="searchShortcut">Ctrl K</kbd>
         </label>
 
         <button class="year-jump-button" id="yearJumpButton" type="button" disabled>
@@ -93,9 +93,9 @@
         <section class="welcome" id="welcomeView">
           <div class="welcome-icon"><svg viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h8v9.5a2.5 2.5 0 0 1-2.5 2.5h-12A2.5 2.5 0 0 1 3 16.5v-9Z"/><path d="M8 12h8M12 9v6"/></svg></div>
           <small>开始使用</small>
-          <h2>选择你的 Diary 目录</h2>
-          <p>应用仅会读取和编辑你明确选择的目录。目录内应按年份保存 Markdown 日记。</p>
-          <button class="primary-button" id="welcomeChooseButton" type="button">选择日记目录</button>
+          <h2>选择或创建 Diary 目录</h2>
+          <p>选择已有目录，或在系统窗口中新建文件夹。应用仅会读取和编辑你明确指定的目录。</p>
+          <button class="primary-button" id="welcomeChooseButton" type="button">选择或创建目录</button>
           <code>Diary / yyyy / yyyy-mm-dd.md</code>
         </section>
 
@@ -145,8 +145,15 @@
           <button class="compose-close" id="closeComposeButton" type="button" aria-label="关闭编辑器"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
         </header>
         <div class="compose-fields">
-          <label><span>天气</span><input id="composeWeatherInput" autocomplete="off" placeholder="今天的天气" /></label>
-          <label><span>地点</span><input id="composeLocationInput" autocomplete="off" placeholder="此刻在哪里" /></label>
+          <label class="compose-field"><span>天气</span><input id="composeWeatherInput" autocomplete="off" placeholder="今天的天气" /></label>
+          <div class="compose-field compose-location-field">
+            <span id="composeLocationLabel">地点</span>
+            <div class="compose-location-control">
+              <input id="composeLocationInput" autocomplete="off" placeholder="搜索高德地点" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="composeLocationSuggestions" aria-labelledby="composeLocationLabel" />
+              <button class="compose-location-map" id="composeLocationMapButton" type="button" aria-label="在高德地图中查看" title="在高德地图中查看" hidden><svg viewBox="0 0 24 24"><path d="M18 10c0 4.5-6 10-6 10S6 14.5 6 10a6 6 0 1 1 12 0Z"/><circle cx="12" cy="10" r="2"/></svg></button>
+              <div class="location-suggestions hidden" id="composeLocationSuggestions" role="listbox" aria-label="高德地点候选"></div>
+            </div>
+          </div>
         </div>
         <textarea class="compose-editor" id="composeEditor" spellcheck="true" placeholder="写下此刻……"></textarea>
         <div class="compose-toolbar-scroller">
@@ -218,7 +225,30 @@
       </section>
 
       <section class="setting-section">
+        <div class="setting-heading"><div><strong>背景透明度</strong><span>支持时显示系统背景模糊，文字和图标保持清晰</span></div><output id="backgroundTransparencyOutput">0%</output></div>
+        <div class="zoom-control">
+          <button id="backgroundTransparencyDownButton" type="button" aria-label="降低背景透明度">−</button>
+          <input id="backgroundTransparencyInput" type="range" min="0" max="100" step="5" value="0" aria-label="背景透明度" />
+          <button id="backgroundTransparencyUpButton" type="button" aria-label="提高背景透明度">＋</button>
+        </div>
+      </section>
+
+      <section class="setting-section">
         <div class="setting-heading"><div><strong>年月导航</strong><span>在右侧显示快速跳转目录</span></div><label class="switch"><input id="navigatorToggle" type="checkbox" /><span></span></label></div>
+      </section>
+
+      <section class="setting-section amap-setting">
+        <div class="setting-heading"><div><strong>高德地点搜索</strong><span>使用 Web 服务 Key 搜索地点，坐标单独保存在本地</span></div></div>
+        <label class="setting-select-field" id="passwordStoreField"><span>Linux 系统密钥环</span><select id="passwordStoreSelect"><option value="auto">自动检测</option><option value="kwallet6">KWallet 6</option><option value="kwallet5">KWallet 5</option><option value="kwallet">KWallet</option><option value="gnome-libsecret">GNOME Libsecret</option></select></label>
+        <span class="password-store-status" id="passwordStoreStatus" role="status">当前后端：unknown</span>
+        <label class="setting-text-field"><span>Web 服务 Key</span><input id="amapKeyInput" type="password" autocomplete="new-password" spellcheck="false" placeholder="输入高德 Web 服务 Key" /></label>
+        <div class="amap-key-footer">
+          <span class="amap-key-status" id="amapKeyStatus" role="status">尚未配置</span>
+          <div class="amap-key-actions">
+            <button class="text-button" id="clearAmapKeyButton" type="button">清除</button>
+            <button class="primary-button" id="saveAmapKeyButton" type="button">保存 Key</button>
+          </div>
+        </div>
       </section>
 
       <section class="setting-section directory-setting">
@@ -226,9 +256,31 @@
         <div class="directory-path" id="settingsDirectoryPath">尚未选择</div>
         <div class="directory-actions">
           <button class="secondary-button" id="settingsOpenFolderButton" type="button">在文件管理器中打开</button>
-          <button class="primary-button" id="settingsChooseFolderButton" type="button">更改目录</button>
+          <button class="primary-button" id="settingsChooseFolderButton" type="button">选择或创建目录</button>
         </div>
       </section>
+    </dialog>
+
+    <dialog class="location-migration-dialog" id="locationMigrationDialog">
+      <div class="location-migration-shell">
+        <header class="location-migration-header">
+          <span class="location-migration-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 10c0 4.5-6 10-6 10S6 14.5 6 10a6 6 0 1 1 12 0Z"/><circle cx="12" cy="10" r="2"/><path d="M3 4h5M5.5 1.5v5"/></svg></span>
+          <div><small>旧库兼容</small><h2>补全旧地点</h2><p>只向本地 SQLite 写入坐标，不修改任何 Markdown 或 Frontmatter。</p></div>
+          <button class="icon-button" id="closeLocationMigrationButton" type="button" aria-label="关闭旧地点迁移"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+        </header>
+        <div class="location-migration-view" id="locationMigrationView" aria-live="polite"></div>
+      </div>
+    </dialog>
+
+    <dialog class="location-map-dialog" id="locationMapDialog">
+      <div class="location-map-shell">
+        <header class="location-map-header">
+          <span class="location-map-header-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Z"/><path d="M9 3v15M15 6v15"/><circle cx="15" cy="11" r="2"/></svg></span>
+          <h2>地点地图</h2>
+          <button class="icon-button" id="closeLocationMapButton" type="button" aria-label="关闭地点地图"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+        </header>
+        <div class="location-map-view" id="locationMapView" aria-live="polite"></div>
+      </div>
     </dialog>
 
     <dialog class="image-dialog" id="imageDialog">
