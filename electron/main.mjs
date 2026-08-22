@@ -58,6 +58,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const APP_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const APP_INDEX_URL = pathToFileURL(join(APP_ROOT, 'public', 'index.html')).href;
 const MAX_LOCATION_MAP_SNAPSHOTS = 6;
 const LOCATION_MAP_SNAPSHOT_TTL = 10 * 60 * 1000;
 const BACKGROUND_TRANSPARENCY_MAX = 100;
@@ -652,6 +653,9 @@ function createWindow() {
     window.show();
   });
   window.loadFile(join(APP_ROOT, 'public', 'index.html'));
+  window.webContents.on('will-navigate', (event, url) => {
+    if (url !== APP_INDEX_URL) event.preventDefault();
+  });
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) void shell.openExternal(url);
     return { action: 'deny' };

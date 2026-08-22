@@ -30,7 +30,30 @@ const PUBLIC_ROOT = join(ROOT, 'public');
 const DIARY_ROOT = join(ROOT, 'Diary');
 const PORT = Number.parseInt(process.env.PORT || '4173', 10);
 const HOST = process.env.HOST || '127.0.0.1';
+const ALLOWED_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', HOST.toLowerCase()]);
 const searchTextCache = new SearchTextCache();
+
+function requestHostname(value) {
+  if (typeof value !== 'string') return '';
+  const header = value.trim().toLowerCase();
+  if (header.startsWith('[')) return /\[[^\]]*\]/.exec(header)?.[0] || '';
+  return header.split(':', 1)[0];
+}
+
+export function isAllowedHostHeader(value) {
+  return ALLOWED_HOSTNAMES.has(requestHostname(value));
+}
+
+export function isAllowedOrigin(value) {
+  if (value === undefined) return true;
+  if (typeof value !== 'string' || !value.trim()) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' && isAllowedHostHeader(url.host);
+  } catch {
+    return false;
+  }
+}
 let trashMutationChain = Promise.resolve();
 const analysisService = new AnalysisService(DIARY_ROOT);
 
@@ -321,6 +344,10 @@ async function serveStatic(response, pathname) {
 
 export const server = createServer(async (request, response) => {
   try {
+    if (!isAllowedHostHeader(request.headers.host) || !isAllowedOrigin(request.headers.origin)) {
+      sendError(response, 403, '禁止访问');
+      return;
+    }
     const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
     if (url.pathname.startsWith('/api/')) {
       const handled = await handleApi(request, response, url);
@@ -334,8 +361,12 @@ export const server = createServer(async (request, response) => {
     await serveStatic(response, url.pathname);
   } catch (error) {
     console.error(error);
-    if (!response.headersSent) sendError(response, error.status || 500, error.message || '服务器错误');
-    else response.end();
+    if (!response.headersSent) {
+      if (error.status) sendError(response, error.status, error.message || '请求失败');
+      else sendError(response, 500, '服务器内部错误');
+    } else {
+      response.end();
+    }
   }
 });
 

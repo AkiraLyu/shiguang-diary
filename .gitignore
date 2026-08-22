@@ -14,3 +14,8 @@ src/
 build/visual-test*.png
 *.log
 build/native/
+
+# 个人日记内容，不入库、不发布
+Diary/*
+!Diary/.gitkeep
+/01_*.md
