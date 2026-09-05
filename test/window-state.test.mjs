@@ -3,10 +3,8 @@ import test from 'node:test';
 import {
   captureWindowState,
   DEFAULT_WINDOW_STATE,
-  MIN_WINDOW_HEIGHT,
   MIN_WINDOW_WIDTH,
-  normalizeWindowState,
-  sameWindowState
+  normalizeWindowState
 } from '../electron/window-state.mjs';
 
 test('window state normalization keeps valid normal dimensions and maximized state', () => {
@@ -30,6 +28,4 @@ test('capturing a maximized window uses its normal bounds', () => {
     isMaximized: () => true
   });
   assert.deepEqual(state, { width: 1040, height: 720, maximized: true });
-  assert.equal(sameWindowState(state, { ...state }), true);
-  assert.equal(sameWindowState(state, { ...state, height: MIN_WINDOW_HEIGHT }), false);
 });

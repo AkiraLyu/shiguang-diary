@@ -15,7 +15,7 @@ export const ANALYZER_VERSION = '4';
 const MAX_TERM_LENGTH = 40;
 const TOP_ASSOCIATION_TERMS = 30;
 
-export const DEFAULT_STOP_WORDS = new Set([
+const DEFAULT_STOP_WORDS = new Set([
   '的', '了', '和', '与', '及', '以及', '是', '在', '有', '也', '都', '就', '又', '还', '很', '太', '更', '最',
   '把', '被', '让', '给', '对', '向', '从', '到', '为', '而', '或', '并', '但', '但是', '因为', '所以', '如果',
   '然后', '而且', '不过', '其实', '已经', '仍然', '没有', '不是', '可以', '可能', '需要', '应该', '能够',
@@ -28,8 +28,6 @@ export const DEFAULT_STOP_WORDS = new Set([
 
 const wordSegmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' });
 const sentenceSegmenter = new Intl.Segmenter('zh-CN', { granularity: 'sentence' });
-
-export const isValidAnalysisDate = isValidDiaryDate;
 
 function stripLeadingFrontmatter(content) {
   return content.replace(/^---[ \t]*\n[\s\S]*?\n---[ \t]*(?:\n|$)/, '');
@@ -145,8 +143,8 @@ function contentHash(content) {
 }
 
 function dateRange(startDate, endDate, column = 'date') {
-  if (startDate && !isValidAnalysisDate(startDate)) throw new Error('开始日期无效');
-  if (endDate && !isValidAnalysisDate(endDate)) throw new Error('结束日期无效');
+  if (startDate && !isValidDiaryDate(startDate)) throw new Error('开始日期无效');
+  if (endDate && !isValidDiaryDate(endDate)) throw new Error('结束日期无效');
   if (startDate && endDate && startDate > endDate) throw new Error('开始日期不能晚于结束日期');
   const clauses = [];
   const values = [];
@@ -542,7 +540,7 @@ export class DiaryAnalysisStore {
   }
 
   removeDate(date) {
-    if (!isValidAnalysisDate(date)) throw new Error('日期无效');
+    if (!isValidDiaryDate(date)) throw new Error('日期无效');
     if (!this.database) return false;
     return this.database.prepare('DELETE FROM documents WHERE date = ?').run(date).changes > 0;
   }

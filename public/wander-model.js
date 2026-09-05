@@ -18,10 +18,10 @@ export function entriesAtWholeMonthIntervals(entries, referenceKey) {
   });
 }
 
-export function shuffledEntries(entries, random = Math.random) {
+export function shuffledEntries(entries) {
   const shuffled = [...entries];
   for (let index = shuffled.length - 1; index > 0; index -= 1) {
-    const target = Math.floor(random() * (index + 1));
+    const target = Math.floor(Math.random() * (index + 1));
     [shuffled[index], shuffled[target]] = [shuffled[target], shuffled[index]];
   }
   return shuffled;

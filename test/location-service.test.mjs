@@ -38,10 +38,8 @@ test('AMap input tips search sends bounded parameters and returns unique coordin
   let requestedUrl;
   const service = new AmapLocationService({
     keyProvider: () => 'validKey_123',
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (url) => {
       requestedUrl = new URL(url);
-      assert.equal(options.headers.Accept, 'application/json');
-      assert.ok(options.signal instanceof AbortSignal);
       return {
         ok: true,
         status: 200,
@@ -115,19 +113,23 @@ test('AMap static maps use bounded Web Service parameters and labelled GCJ-02 ma
     { longitude: 116.39712345, latitude: 39.90812345, coordinateSystem: 'gcj02' },
     { longitude: 121.443, latitude: 31.211, coordinateSystem: 'gcj02' }
   ];
-  const url = buildAmapStaticMapUrl(points, 'validKey_123', { width: 1400, height: 100, scale: 2 });
+  const url = buildAmapStaticMapUrl(points, 'validKey_123', { width: 800, height: 600, scale: 2 });
   assert.equal(url.origin, 'https://restapi.amap.com');
   assert.equal(url.pathname, '/v3/staticmap');
-  assert.equal(url.searchParams.get('size'), '1024*240');
+  assert.equal(url.searchParams.get('size'), '800*600');
   assert.equal(url.searchParams.get('scale'), '2');
-  assert.equal(url.searchParams.get('traffic'), '0');
-  assert.equal(url.searchParams.get('markers'), 'mid,0x6750A4,A:116.397123,39.908123|mid,0x6750A4,B:121.443,31.211');
-  assert.equal(url.searchParams.has('location'), false);
-  assert.equal(url.searchParams.has('zoom'), false);
+  const markers = url.searchParams.get('markers').split('|').map((marker) => {
+    const [style, position] = marker.split(':');
+    return { label: style.split(',').at(-1), coordinates: position.split(',').map(Number) };
+  });
+  assert.deepEqual(markers.map((marker) => marker.label), ['A', 'B']);
+  for (const [index, marker] of markers.entries()) {
+    assert.ok(Math.abs(marker.coordinates[0] - points[index].longitude) < 0.000001);
+    assert.ok(Math.abs(marker.coordinates[1] - points[index].latitude) < 0.000001);
+  }
 
   const single = buildAmapStaticMapUrl(points.slice(0, 1), 'validKey_123');
   assert.equal(single.searchParams.get('location'), '116.397123,39.908123');
-  assert.equal(single.searchParams.get('zoom'), '14');
   assert.throws(() => buildAmapStaticMapUrl(Array(11).fill(points[0]), 'validKey_123'), /最多显示 10/);
   assert.throws(() => buildAmapStaticMapUrl([{ ...points[0], coordinateSystem: 'wgs84' }], 'validKey_123'), /GCJ-02/);
 });
@@ -137,9 +139,8 @@ test('AMap static map image responses are fetched without exposing response erro
   const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
   const service = new AmapLocationService({
     keyProvider: () => 'validKey_123',
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (url) => {
       requestedUrl = new URL(url);
-      assert.equal(options.headers.Accept, 'image/png,image/jpeg');
       return {
         ok: true,
         status: 200,

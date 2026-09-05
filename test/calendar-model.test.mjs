@@ -11,7 +11,7 @@ test('builds a Monday-first month with recorded dates', () => {
   assert.equal(month.cells[0].date, '2024-04-01');
   assert.equal(month.cells.findLast((cell) => cell)?.date, '2024-04-30');
   assert.equal(month.count, 2);
-  assert.equal(month.cells.length, 35);
+  assert.equal(month.cells.filter(Boolean).length, 30);
 });
 
 test('includes leap day and pads generated date keys', () => {

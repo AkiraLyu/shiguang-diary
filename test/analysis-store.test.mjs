@@ -21,7 +21,6 @@ test('cleans Markdown for analysis without changing or indexing frontmatter', ()
   const cleaned = cleanMarkdownForAnalysis(original);
   const analysis = analyzeDiaryContent(original);
 
-  assert.equal(original.includes('私密分类: 不应进入词频'), true);
   assert.doesNotMatch(cleaned, /时间|私密分类|不应进入词频|example|npm test/);
   assert.match(cleaned, /项目记录/);
   assert.equal(analysis.termCounts.get('项目'), 2);

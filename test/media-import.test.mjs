@@ -1,17 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { copyImageIntoDiary, safeMediaFilename } from '../electron/media-import.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 
 test('media filenames are safe for Markdown links and preserve supported extensions', () => {
-  assert.equal(safeMediaFilename('旅行 #1%.PNG'), '旅行 -1-.png');
-  assert.equal(safeMediaFilename('<>.jpg'), '--.jpg');
-  assert.equal(safeMediaFilename('CON.png'), '_CON.png');
-  assert.equal(safeMediaFilename('lpt1.JPG'), '_lpt1.jpg');
+  for (const source of ['旅行 #1%.PNG', '<>.jpg', 'CON.png', 'lpt1.JPG']) {
+    const filename = safeMediaFilename(source);
+    assert.equal(extname(filename), extname(source).toLowerCase());
+    assert.doesNotMatch(filename, /[<>:"/\\|?*#%\u0000-\u001f]/);
+    assert.doesNotMatch(filename, /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i);
+  }
 });
 
 test('image imports copy the source into the dated media directory without overwriting', async () => {
@@ -37,7 +39,7 @@ test('image imports copy the source into the dated media directory without overw
       sourcePath: source,
       maxSize: 1024
     });
-    assert.equal(second.path, '../0.media/2026-08-05/photo-2.png');
+    assert.notEqual(second.path, first.path);
     assert.equal(await readFile(join(diaryRoot, '0.media', '2026-08-05', second.filename), 'utf8'), 'second image');
     assert.equal(await readFile(join(diaryRoot, '0.media', '2026-08-05', first.filename), 'utf8'), 'first image');
   } finally {

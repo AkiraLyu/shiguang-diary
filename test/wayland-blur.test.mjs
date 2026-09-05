@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import net from 'node:net';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -60,7 +59,7 @@ test('Wayland bridge inserts ext-background-effect requests before the toplevel 
     return;
   }
 
-  const temporary = await mkdtemp(join(tmpdir(), 'shiguang-wayland-blur-'));
+  const temporary = await mkdtemp(join(ROOT, '.wayland-blur-test-'));
   context.after(() => rm(temporary, { recursive: true, force: true }));
   const build = spawnSync('sh', [
     join(ROOT, 'native', 'linux-wayland-blur', 'build.sh'),
@@ -97,7 +96,7 @@ test('Wayland bridge inserts ext-background-effect requests before the toplevel 
         pending = pending.subarray(size);
         const sender = current.readUInt32LE(0);
         const opcode = header & 0xffff;
-        const record = { sender, opcode, size };
+        const record = { sender, opcode, payload: current.subarray(8) };
 
         if (sender === 2 && opcode === 0 && size > 20) {
           const parsed = parseProtocolString(current, 12);
@@ -151,7 +150,6 @@ test('Wayland bridge inserts ext-background-effect requests before the toplevel 
     env: {
       ...process.env,
       LD_PRELOAD: join(temporary, 'libshiguang-wayland-blur.so'),
-      SHIGUANG_WAYLAND_BLUR_DEBUG: '1',
       WAYLAND_DISPLAY: displayName,
       WAYLAND_TEST_SOCKET: socketPath,
       XDG_SESSION_TYPE: 'wayland'
@@ -183,10 +181,17 @@ test('Wayland bridge inserts ext-background-effect requests before the toplevel 
   assert.ok(getEffectIndex >= 0 && getEffectIndex < commitIndex);
 
   const createRegion = received[createRegionIndex];
-  const regionId = received[createRegionIndex + 1]?.sender;
-  const effectId = received[getEffectIndex + 1]?.sender;
-  assert.equal(createRegion.size, 12);
-  assert.ok(regionId > 0, 'the bridge should add a full-window blur region');
-  assert.ok(effectId > 0, 'the bridge should set the region on the effect object');
-  assert.match(childStderr, /enabled ext-background-effect-v1 blur for wl_surface 50/);
+  const regionId = createRegion.payload.readUInt32LE(0);
+  const effect = received[getEffectIndex];
+  const effectId = effect.payload.readUInt32LE(0);
+  assert.equal(effect.payload.readUInt32LE(4), 50, 'blur belongs to the diary window surface');
+  const beforeCommit = received.slice(0, commitIndex);
+  const blur = beforeCommit.find((entry) => entry.sender === effectId && entry.opcode === 1);
+  assert.ok(blur, 'the surface must receive a blur request before its commit');
+  assert.equal(blur.payload.readUInt32LE(0), regionId);
+  const region = beforeCommit.find((entry) => entry.sender === regionId && entry.opcode === 1);
+  assert.ok(region, 'the blur region must have a visible area');
+  assert.equal(region.payload.readInt32LE(0), 0);
+  assert.equal(region.payload.readInt32LE(4), 0);
+  assert.ok(region.payload.readInt32LE(8) > 0 && region.payload.readInt32LE(12) > 0);
 });

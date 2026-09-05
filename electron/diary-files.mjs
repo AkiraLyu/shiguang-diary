@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
+import { extractImages } from '../public/markdown-images.js';
 
-export const DIARY_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
-export const DIARY_YEAR_PATTERN = /^\d{4}$/;
+const DIARY_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DIARY_YEAR_PATTERN = /^\d{4}$/;
 export const DIARY_IO_CONCURRENCY = 12;
 export const MAX_DIARY_CONTENT_BYTES = 2 * 1024 * 1024;
 export const MAX_DIARY_IMAGE_BYTES = 12 * 1024 * 1024;
-export const MAX_SEARCH_CACHE_BYTES = 64 * 1024 * 1024;
+const MAX_SEARCH_CACHE_BYTES = 64 * 1024 * 1024;
 
 export const DIARY_IMAGE_MIME_TYPES = new Map([
   ['.png', 'image/png'],
@@ -84,12 +85,17 @@ export async function mapWithConcurrency(items, limit, mapper) {
   return results;
 }
 
-export function extractDiaryImages(content) {
-  const pattern = /!\[([^\]]*)\]\((?:<([^>]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\)/g;
-  return [...String(content || '').matchAll(pattern)].map((match) => ({
-    alt: match[1] || '日记图片',
-    source: match[2] || match[3]
-  }));
+export async function listDiaryImageEntries(diaryRoot, dates) {
+  const entries = await mapWithConcurrency(dates, DIARY_IO_CONCURRENCY, async (date) => {
+    try {
+      const images = extractImages(await readFile(diaryEntryPath(diaryRoot, date), 'utf8'));
+      return images.length ? { date, images } : null;
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+  });
+  return entries.filter(Boolean);
 }
 
 export function resolveDiaryImagePath(diaryRoot, date, source) {

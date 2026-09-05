@@ -24,10 +24,6 @@ export function locationDatabasePath(diaryRoot) {
   return join(diaryRoot, LOCATION_DIRECTORY_NAME, LOCATION_DATABASE_NAME);
 }
 
-export function locationDatabaseExists(diaryRoot) {
-  return existsSync(locationDatabasePath(diaryRoot));
-}
-
 export function normalizeSavedLocation(value) {
   if (!value || typeof value !== 'object') throw new Error('地点信息无效');
   const displayName = cleanString(value.displayName, 160);

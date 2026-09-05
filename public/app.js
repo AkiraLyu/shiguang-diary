@@ -5,6 +5,7 @@ import {
   virtualRange
 } from './timeline-model.js';
 import { buildCalendarYear } from './calendar-model.js';
+import { extractImages, removeImages } from './markdown-images.js';
 import { markdownContinuationEdit, prefixMarkdownLines } from './markdown-editor.js';
 import {
   entriesAtWholeMonthIntervals,
@@ -108,7 +109,6 @@ const state = {
   amapKeySource: 'none',
   amapKeyMigrationPending: false,
   passwordStore: 'auto',
-  passwordStoreApplied: 'auto',
   passwordStoreRequiresRestart: false,
   passwordStoreSupported: false,
   keyringBackend: 'unknown',
@@ -233,8 +233,7 @@ function dateFromKey(key) {
   return new Date(year, month - 1, day, 12);
 }
 
-function todayKey() {
-  const now = new Date();
+function todayKey(now = new Date()) {
   return [now.getFullYear(), now.getMonth() + 1, now.getDate()]
     .map((part, index) => index === 0 ? String(part) : String(part).padStart(2, '0'))
     .join('-');
@@ -242,27 +241,12 @@ function todayKey() {
 
 function creationTimestamp() {
   const now = new Date();
-  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
-    .map((part, index) => index === 0 ? String(part) : String(part).padStart(2, '0'))
-    .join('-');
   const time = [now.getHours(), now.getMinutes()].map((part) => String(part).padStart(2, '0')).join(':');
-  return `${date} ${time}`;
+  return `${todayKey(now)} ${time}`;
 }
 
 function createTemplate() {
   return `---\n时间: ${creationTimestamp()}\n天气:\n地点:\n---\n\n`;
-}
-
-function extractImages(markdown) {
-  const pattern = /!\[([^\]]*)\]\((?:<([^>]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\)/g;
-  return [...String(markdown || '').matchAll(pattern)].map((match) => ({
-    alt: match[1] || '日记图片',
-    source: match[2] || match[3]
-  }));
-}
-
-function removeImages(markdown) {
-  return String(markdown || '').replace(/!\[([^\]]*)\]\((?:<([^>]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\)/g, '');
 }
 
 function parseEntry(date, content) {
@@ -281,30 +265,18 @@ function parseEntry(date, content) {
       body = normalized.slice(closing + 4).replace(/^\n+/, '');
     }
   }
-  const excerpt = body
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/[#>*_`\[\]()!-]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 120);
-  return { date, content: normalized, fields, body, excerpt, images: extractImages(body) };
+  return { date, content: normalized, fields, body, images: extractImages(body) };
 }
 
 function normalizeEntry(entry) {
-  if (typeof entry === 'string') entry = { date: entry };
   if (entry.content !== undefined) {
     return { ...parseEntry(entry.date, entry.content), savedLocation: entry.savedLocation || null };
   }
   return {
     date: entry.date,
     content: undefined,
-    fields: {
-      时间: entry.fields?.时间 || '',
-      天气: entry.fields?.天气 || entry.weather || '',
-      地点: entry.fields?.地点 || entry.location || ''
-    },
+    fields: { 时间: '', 天气: '', 地点: '' },
     body: '',
-    excerpt: entry.excerpt || '',
     images: [],
     savedLocation: entry.savedLocation || null
   };
@@ -344,101 +316,10 @@ async function fetchJson(path, options = {}) {
   return data;
 }
 
-const dataSource = desktop ? {
-  async getConfig() {
-    return desktop.getConfig();
-  },
-  async updateConfig(patch) {
-    return desktop.updateConfig(patch);
-  },
-  async status() {
-    return desktop.getStatus();
-  },
-  async chooseDirectory() {
-    return desktop.chooseDirectory();
-  },
-  async listEntries() {
-    return desktop.listEntries();
-  },
-  async listImages() {
-    return desktop.listImages();
-  },
-  async listTrash() {
-    return desktop.listTrash();
-  },
-  async emptyTrash() {
-    return desktop.emptyTrash();
-  },
-  async deleteTrash(id) {
-    return desktop.deleteTrash(id);
-  },
-  async getAnalysisInsights(options) {
-    return desktop.getAnalysisInsights(options);
-  },
-  async reindexAnalysis(options) {
-    return desktop.reindexAnalysis(options);
-  },
-  async importImage(date) {
-    return desktop.importImage(date);
-  },
-  async readEntry(date) {
-    return desktop.readEntry(date);
-  },
-  async readImage(date, source) {
-    return desktop.readImage(date, source);
-  },
-  async writeEntry(date, content, savedLocation) {
-    return desktop.writeEntry(date, content, savedLocation);
-  },
-  async deleteEntry(date) {
-    return desktop.deleteEntry(date);
-  },
-  async restoreTrash(id) {
-    return desktop.restoreTrash(id);
-  },
-  async searchEntries(query) {
-    return desktop.searchEntries(query);
-  },
-  async searchLocations(query) {
-    return desktop.searchLocations(query);
-  },
-  async openEntryLocation(date) {
-    return desktop.openEntryLocation(date);
-  },
-  async previewLocation(location) {
-    return desktop.previewLocation(location);
-  },
-  async createLocationMap(points) {
-    return desktop.createLocationMap(points);
-  },
-  async cancelLocationMap() {
-    return desktop.cancelLocationMap();
-  },
-  async getLocationMigrationStatus() {
-    return desktop.getLocationMigrationStatus();
-  },
-  async applyLocationMigration(value) {
-    return desktop.applyLocationMigration(value);
-  },
-  async skipLocationMigration(value) {
-    return desktop.skipLocationMigration(value);
-  },
-  async resetLocationMigrationSkips() {
-    return desktop.resetLocationMigrationSkips();
-  },
-  async undoLocationMigration() {
-    return desktop.undoLocationMigration();
-  },
-  async openDirectory() {
-    return desktop.openDirectory();
-  }
-} : {
+const dataSource = desktop || {
   async getConfig() {
     return {
-      directoryPath: 'Diary', zoom: 110, backgroundTransparency: 0, showNavigator: false, darkMode: false,
-      amapKeyConfigured: false, amapKeySource: 'none', amapKeyMigrationPending: false,
-      passwordStore: 'auto', passwordStoreApplied: 'auto', passwordStoreRequiresRestart: false,
-      passwordStoreSupported: false, keyringBackend: 'unknown', keyringAvailable: false
+      directoryPath: 'Diary', zoom: 110, backgroundTransparency: 0, showNavigator: false, darkMode: false
     };
   },
   async updateConfig(patch) {
@@ -450,7 +331,7 @@ const dataSource = desktop ? {
       darkMode: patch.darkMode ?? state.darkMode
     };
   },
-  async status() {
+  async getStatus() {
     return { selected: true, path: 'Diary' };
   },
   async chooseDirectory() {
@@ -492,8 +373,7 @@ const dataSource = desktop ? {
     throw new Error('图片导入仅在桌面应用中可用');
   },
   async readEntry(date) {
-    const data = await fetchJson(`/api/entries/${date}`);
-    return parseEntry(date, data.content);
+    return fetchJson(`/api/entries/${date}`);
   },
   async readImage(date, source) {
     return `/api/images/${date}?src=${encodeURIComponent(source)}`;
@@ -757,9 +637,6 @@ function applyAmapConfig(config = {}) {
     : 'none';
   state.amapKeyMigrationPending = config.amapKeyMigrationPending === true;
   state.passwordStore = typeof config.passwordStore === 'string' ? config.passwordStore : 'auto';
-  state.passwordStoreApplied = typeof config.passwordStoreApplied === 'string'
-    ? config.passwordStoreApplied
-    : 'auto';
   state.passwordStoreRequiresRestart = config.passwordStoreRequiresRestart === true;
   state.passwordStoreSupported = config.passwordStoreSupported === true;
   state.keyringBackend = typeof config.keyringBackend === 'string' ? config.keyringBackend : 'unknown';
@@ -1101,7 +978,7 @@ function galleryHtml(entry) {
 
 function viewerHtml(entry) {
   const content = entry.content === undefined
-    ? `<p class="bubble-empty bubble-loading">${escapeHtml(entry.excerpt || '载入中…')}</p>`
+    ? '<p class="bubble-empty bubble-loading">载入中…</p>'
     : entry.body.trim()
       ? markdownToHtml(entry.body)
       : '<p class="bubble-empty">这一天还没有写下正文。</p>';
@@ -2349,7 +2226,19 @@ function currentPreviewEntry() {
   return entryForDate(state.previewDate);
 }
 
+let imageDrag = null;
+
+function endImageDrag() {
+  const drag = imageDrag;
+  imageDrag = null;
+  elements.imageStage.classList.remove('is-panning');
+  if (drag && elements.imageStage.hasPointerCapture(drag.id)) {
+    elements.imageStage.releasePointerCapture(drag.id);
+  }
+}
+
 function layoutImagePreview({ center = false } = {}) {
+  endImageDrag();
   const stageWidth = elements.imageStage.clientWidth;
   const stageHeight = elements.imageStage.clientHeight;
   const naturalWidth = elements.imagePreview.naturalWidth;
@@ -2367,6 +2256,10 @@ function layoutImagePreview({ center = false } = {}) {
   elements.imagePreview.style.height = `${height}px`;
   elements.imageCanvas.style.width = `${Math.max(stageWidth, width + 48)}px`;
   elements.imageCanvas.style.height = `${Math.max(stageHeight, height + 48)}px`;
+  elements.imageStage.classList.toggle('can-pan',
+    elements.imageStage.scrollWidth > elements.imageStage.clientWidth
+    || elements.imageStage.scrollHeight > elements.imageStage.clientHeight
+  );
 
   if (center) {
     elements.imageStage.scrollLeft = Math.max(0, (elements.imageStage.scrollWidth - stageWidth) / 2);
@@ -2404,6 +2297,8 @@ async function showPreviewImage(index) {
   const count = entry?.images?.length || 0;
   if (!entry || !count) return;
 
+  endImageDrag();
+  elements.imageStage.classList.remove('can-pan');
   const normalizedIndex = ((Number(index) || 0) % count + count) % count;
   const requestId = ++state.previewRequest;
   state.previewIndex = normalizedIndex;
@@ -4085,7 +3980,39 @@ function bindEvents() {
     const delta = event.deltaY * (event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1);
     setImageZoom(state.previewZoom * Math.exp(-delta * 0.0015), event);
   }, { passive: false });
+  elements.imageCanvas.addEventListener('pointerdown', (event) => {
+    const stage = elements.imageStage;
+    if (event.pointerType !== 'mouse' || event.button !== 0 || !stage.classList.contains('can-pan')) return;
+    event.preventDefault();
+    imageDrag = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      scale: stage.getBoundingClientRect().width / stage.offsetWidth
+    };
+    stage.setPointerCapture(event.pointerId);
+    stage.classList.add('is-panning');
+  });
+  elements.imageStage.addEventListener('pointermove', (event) => {
+    if (!imageDrag || event.pointerId !== imageDrag.id) return;
+    if (!(event.buttons & 1)) {
+      endImageDrag();
+      return;
+    }
+    elements.imageStage.scrollLeft -= (event.clientX - imageDrag.x) / imageDrag.scale;
+    elements.imageStage.scrollTop -= (event.clientY - imageDrag.y) / imageDrag.scale;
+    imageDrag.x = event.clientX;
+    imageDrag.y = event.clientY;
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    elements.imageStage.addEventListener(type, (event) => {
+      if (event.pointerId === imageDrag?.id) endImageDrag();
+    });
+  }
+  window.addEventListener('blur', endImageDrag);
   elements.imageDialog.addEventListener('close', () => {
+    endImageDrag();
+    elements.imageStage.classList.remove('can-pan');
     state.previewRequest += 1;
     state.previewDate = null;
     state.previewIndex = 0;
@@ -4173,7 +4100,7 @@ async function initialize() {
     updateBackgroundTransparencyDisplay(state.backgroundTransparency);
     applyDarkMode();
     applyNavigatorVisibility();
-    const status = await dataSource.status();
+    const status = await dataSource.getStatus();
     if (status.selected) {
       state.directoryPath = status.path;
       await loadDirectory();

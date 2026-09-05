@@ -16,7 +16,7 @@
     "build:arch": "node scripts/generate-icon.mjs && makepkg --force --cleanbuild",
     "build:win": "node scripts/generate-icon.mjs && electron-builder --win nsis portable",
     "pack:win": "node scripts/generate-icon.mjs && electron-builder --win --dir",
-    "test": "node --test && node --check public/app.js && node --check electron/main.mjs && node --check electron/diary-files.mjs && node --check electron/window-state.mjs && node --check scripts/generate-icon.mjs && node --check scripts/build-platform.mjs && node --check scripts/start-electron.mjs"
+    "test": "node --test && node --check public/app.js && node --check electron/main.mjs && node --check electron/preload.cjs && node --check scripts/generate-icon.mjs && node --check scripts/build-platform.mjs && node --check scripts/start-electron.mjs"
   },
   "engines": {
     "node": ">=24"

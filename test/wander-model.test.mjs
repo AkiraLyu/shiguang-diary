@@ -25,10 +25,10 @@ test('selects earlier diaries with the same day at whole-month intervals', () =>
 
 test('shuffles a copy without mutating the diary index', () => {
   const entries = [{ date: 'a' }, { date: 'b' }, { date: 'c' }];
-  const values = [0, 0];
-  const shuffled = shuffledEntries(entries, () => values.shift());
+  const shuffled = shuffledEntries(entries);
   assert.deepEqual(entries.map((entry) => entry.date), ['a', 'b', 'c']);
-  assert.deepEqual(shuffled.map((entry) => entry.date), ['b', 'c', 'a']);
+  assert.notEqual(shuffled, entries);
+  assert.deepEqual(new Set(shuffled), new Set(entries));
 });
 
 test('wraps carousel indexes in both directions', () => {

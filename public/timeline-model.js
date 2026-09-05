@@ -22,7 +22,7 @@ export function groupEntriesByMonth(entries) {
   return groups;
 }
 
-export function estimateMonthHeight(group) {
+function estimateMonthHeight(group) {
   return MONTH_HEADER_HEIGHT + (group.yearBoundary ? YEAR_HEADER_HEIGHT : 0) + group.entries.length * DEFAULT_ENTRY_HEIGHT;
 }
 

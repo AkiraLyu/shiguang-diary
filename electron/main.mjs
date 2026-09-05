@@ -11,9 +11,9 @@ import {
   MAX_DIARY_IMAGE_BYTES,
   SearchTextCache,
   diaryEntryPath,
-  extractDiaryImages,
   isValidDiaryDate as isValidDate,
   listDiaryDates,
+  listDiaryImageEntries,
   mapWithConcurrency,
   resolveDiaryImagePath,
   writeFileAtomically
@@ -424,7 +424,6 @@ function publicConfig() {
     showNavigator: appConfig.showNavigator,
     darkMode: appConfig.darkMode,
     passwordStore: appConfig.passwordStore,
-    passwordStoreApplied: startupPasswordStore,
     passwordStoreRequiresRestart: process.platform === 'linux' && appConfig.passwordStore !== startupPasswordStore,
     passwordStoreSupported: process.platform === 'linux',
     keyringBackend: storage.backend,
@@ -577,20 +576,6 @@ async function listEntries() {
   return dates.map((date) => ({ date, savedLocation: locations.get(date) || null }));
 }
 
-async function listImageEntries() {
-  const dates = await listDates();
-  const entries = await mapWithConcurrency(dates, DIARY_IO_CONCURRENCY, async (date) => {
-    try {
-      const images = extractDiaryImages(await readFile(entryPath(date), 'utf8'));
-      return images.length ? { date, images } : null;
-    } catch (error) {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    }
-  });
-  return entries.filter(Boolean);
-}
-
 async function searchableEntry(date) {
   const cached = searchTextCache.get(date);
   if (cached) return cached;
@@ -737,7 +722,7 @@ ipcMain.handle('diary:update-config', async (event, patch) => {
 
 ipcMain.handle('diary:list', async () => ({ path: requireRoot(), entries: await listEntries() }));
 
-ipcMain.handle('diary:list-images', async () => listImageEntries());
+ipcMain.handle('diary:list-images', async () => listDiaryImageEntries(requireRoot(), await listDates()));
 
 ipcMain.handle('diary:list-trash', async () => listTrashEntries(requireRoot()));
 

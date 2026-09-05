@@ -3530,6 +3530,7 @@ button:disabled {
   max-height: calc(100vh - 40px);
   padding: 0;
   overflow: auto;
+  scrollbar-width: none;
   border: 0;
   border-radius: 22px;
   color: var(--text);
@@ -4727,6 +4728,14 @@ button:disabled {
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-color: rgba(255, 255, 255, 0.3) transparent;
+}
+
+.image-stage.can-pan {
+  cursor: grab;
+}
+
+.image-stage.is-panning {
+  cursor: grabbing;
 }
 
 .image-canvas {

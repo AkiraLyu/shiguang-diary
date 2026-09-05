@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { markdownContinuationEdit, prefixMarkdownLines } from '../public/markdown-editor.js';
+import { extractImages, removeImages } from '../public/markdown-images.js';
 
 function applyEdit(value, edit) {
   return `${value.slice(0, edit.start)}${edit.text}${value.slice(edit.end)}`;
@@ -45,6 +46,15 @@ test('Enter on an empty marker exits the Markdown block', () => {
   }
 });
 
-test('Shift-agnostic continuation helper ignores ordinary lines', () => {
+test('ordinary text does not start a list or quote on Enter', () => {
   assert.equal(markdownContinuationEdit('plain text', 10), null);
+});
+
+test('Markdown images retain their order and labels while reading text keeps ordinary links', () => {
+  const markdown = '前文 ![封面](<../0.media/旅行 照片.png> "照片") 中间 ![](./other.webp) [链接](https://example.com)';
+  assert.deepEqual(extractImages(markdown), [
+    { alt: '封面', source: '../0.media/旅行 照片.png' },
+    { alt: '日记图片', source: './other.webp' }
+  ]);
+  assert.equal(removeImages(markdown), '前文  中间  [链接](https://example.com)');
 });
