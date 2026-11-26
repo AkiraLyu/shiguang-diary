@@ -1,19 +1,14 @@
 .DS_Store
-node_modules/
-.location-store-test-*/
-.location-migration-test-*/
-.diary-files-test-*/
-.analysis-location-test-*/
-dist/
+/build/
+/builddir/
 pkg/
 src/
 *.pkg.tar.*
-.electron-test/
+*.log
+__pycache__/
+*.pyc
 .diary-trash/
 .shiguang/
-build/visual-test*.png
-*.log
-build/native/
 
 # 个人日记内容，不入库、不发布
 Diary/*

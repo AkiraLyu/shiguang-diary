@@ -1,40 +1,58 @@
-# Maintainer: 拾光日记
+# Maintainer: Akira <akira@local.invalid>
 
 pkgname=shiguang-diary
 pkgver=1.0.0
 pkgrel=1
-pkgdesc='本地优先的 Markdown 日记查看、编辑与文本洞察应用'
-arch=('x86_64')
-license=('custom')
-depends=('electron>=43' 'xdg-desktop-portal')
-makedepends=('wayland')
-options=('!strip' '!debug')
+pkgdesc='基于 C17 核心库与原生 GTK4 前端的本地 Markdown 日记桌面应用'
+arch=('x86_64' 'aarch64')
+url='https://local.invalid/shiguang-diary'
+license=('MIT')
+depends=(
+  'cairo'
+  'gdk-pixbuf2'
+  'glib2'
+  'gtk4'
+  'hicolor-icon-theme'
+  'icu'
+  'libavif'
+  'libsecret'
+  'libsoup3'
+  'libwebp'
+  'openssl'
+  'pango'
+  'sqlite'
+  'wayland'
+  'yyjson'
+)
+makedepends=(
+  'meson'
+  'ninja'
+  'pkgconf'
+  'wayland-protocols'
+)
+source=()
+sha256sums=()
 
-# This is a local-worktree package: package() deliberately copies only the
-# runtime files listed below instead of bundling Electron or node_modules.
 build() {
-  sh "$startdir/native/linux-wayland-blur/build.sh" \
-    "$srcdir/native-wayland-blur"
+  meson setup "$srcdir/build" "$startdir" \
+    --prefix=/usr \
+    --buildtype=release \
+    -Dwerror=false
+  meson compile -C "$srcdir/build"
+}
+
+check() {
+  mkdir -p "$srcdir/test-config" "$srcdir/test-xdg"
+  SHIGUANG_CONFIG_DIR="$srcdir/test-config" \
+  XDG_CONFIG_HOME="$srcdir/test-xdg" \
+  meson test -C "$srcdir/build" --print-errorlogs
+  SHIGUANG_CONFIG_DIR="$srcdir/test-config" \
+  XDG_CONFIG_HOME="$srcdir/test-xdg" \
+  "$srcdir/build/shiguang-diary" --version
 }
 
 package() {
-  local app_root="$pkgdir/usr/lib/$pkgname"
-
-  install -d "$app_root/electron" "$app_root/public"
-  cp -R "$startdir/electron/." "$app_root/electron/"
-  cp -R "$startdir/public/." "$app_root/public/"
-  install -Dm644 "$startdir/package.json" "$app_root/package.json"
-  install -Dm755 "$srcdir/native-wayland-blur/libshiguang-wayland-blur.so" \
-    "$app_root/libshiguang-wayland-blur.so"
-
-  install -Dm755 "$startdir/packaging/shiguang-diary" \
-    "$pkgdir/usr/bin/shiguang-diary"
-  install -Dm644 "$startdir/packaging/dev.local.shiguang.diary.desktop" \
-    "$pkgdir/usr/share/applications/dev.local.shiguang.diary.desktop"
-  install -Dm644 "$startdir/build/icon.png" \
-    "$pkgdir/usr/share/icons/hicolor/512x512/apps/dev.local.shiguang.diary.png"
-  install -Dm644 "$startdir/README.md" \
-    "$pkgdir/usr/share/doc/$pkgname/README.md"
-  install -Dm644 "$startdir/native/linux-wayland-blur/LICENSE.open-orpheus" \
-    "$pkgdir/usr/share/licenses/$pkgname/LICENSE.open-orpheus"
+  DESTDIR="$pkgdir" meson install -C "$srcdir/build"
+  install -Dm644 "$startdir/data/protocols/LICENSE.ext-background-effect-v1" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE.ext-background-effect-v1"
 }
